@@ -172,11 +172,9 @@ DisplayPose DeadReckoning::update(const MapState& state, uint32_t now_ms) noexce
         s_cur_dm != 0xFFFFFFFFu) {
         const uint32_t rem_dm = (state.maneuver.s_turn_dm > s_cur_dm) ? (state.maneuver.s_turn_dm - s_cur_dm) : 0u;
         out.dist_to_turn_m = (rem_dm + 5u) / 10u;
-    } else {
-        out.dist_to_turn_m = 0u;
     }
 
-    // Auto-zoom: clamp(110 + 3 * v_kmh, 115, 220); force 115m when < 150m to turn
+    // Auto-zoom: clamp(110 + 3 * v_kmh, 115, 220); near a turn, wide enough to show it
     // Manual zoom levels: 1=60m, 2=85m, 3=115m, 4=155m, 5=210m, 6=300m
     static constexpr uint16_t kZoomTable[7] = {135u, 60u, 85u, 115u, 155u, 210u, 300u};
     uint16_t target_zoom = 135u;
@@ -185,8 +183,8 @@ DisplayPose DeadReckoning::update(const MapState& state, uint32_t now_ms) noexce
     } else {
         const int32_t v_kmh = (static_cast<int32_t>(out.speed_cmps) * 36) / 1000;
         target_zoom = static_cast<uint16_t>(clamp_i32(110 + 3 * v_kmh, 115, 220));
-        if (has_route_flag && out.dist_to_turn_m > 0u && out.dist_to_turn_m < 150u) {
-            target_zoom = 115u;
+        if (out.dist_to_turn_m < 150u) {
+            target_zoom = static_cast<uint16_t>(clamp_i32(2 * static_cast<int32_t>(out.dist_to_turn_m) + 10, 115, 220));
         }
     }
 

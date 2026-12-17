@@ -12,13 +12,15 @@ struct SpeedSample {
     Src src = Src::PHONE;
 };
 
+static constexpr uint32_t kDistUnknown = 0xFFFFFFFFu;
+
 struct DisplayPose {
     int32_t x_q4 = 0;         // Mercator 0.5m units * 16 (Q4) for smooth sub-pixel pan
     int32_t y_q4 = 0;
     uint16_t heading_cdeg = 0u;
     uint16_t speed_cmps = 0u;
     uint32_t s_cur_dm = 0xFFFFFFFFu;
-    uint32_t dist_to_turn_m = 0u;
+    uint32_t dist_to_turn_m = kDistUnknown;
     uint16_t view_width_m = 135u;
     bool valid = false;
     bool gps_ok = false;

@@ -13,12 +13,17 @@ import freetype
 from PIL import Image
 
 DEFAULT_FONT = r"C:\Windows\Fonts\segoeuib.ttf"
+# Same heading face as the iPhone app (SIL OFL). Only used on the parked screens.
+SERIF_FONT = str(Path(__file__).resolve().parent / "fonts" / "SourceSerif4_600SemiBold.ttf")
 
 VN_LOWER = "àáâãèéêìíòóôõùúýăđĩũơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ"
 VN_UPPER = "ÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚÝĂĐĨŨƠƯẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴỶỸ"
 VN_EXTRA = "…°–"
 
 HUD_CHARS = " 0123456789.,:/mkh"
+DIGITS = "0123456789,:"
+# Every fixed heading in hud_240x320.cpp drawn with kFontSerif28
+HEADINGS = "MotoNav Hôm nay đi đâu? Đang chờ GPS Mất tín hiệu Đã đến nơi"
 
 
 def build_vn_charset() -> list[int]:
@@ -29,7 +34,11 @@ def build_vn_charset() -> list[int]:
 
 
 def build_hud_charset() -> list[int]:
-    return sorted(set(ord(c) for c in HUD_CHARS))
+    return charset(HUD_CHARS)
+
+
+def charset(text: str) -> list[int]:
+    return sorted(set(ord(c) for c in unicodedata.normalize("NFC", text + "?")))
 
 
 def gamma_4bpp(val8: int, gamma: float = 1.4) -> int:
@@ -164,6 +173,10 @@ def emit_header(faces: list[dict], out_path: Path, font_name: str) -> None:
             "vn16": "kFontVn16",
             "vn22": "kFontVn22",
             "hud44": "kFontHud44",
+            "hud32": "kFontHud32",
+            "hud72": "kFontHud72",
+            "serif72": "kFontSerif72",
+            "serif28": "kFontSerif28",
         }.get(pfx, f"kFont_{pfx}")
 
         lines.append(f"inline const FontFace {face_var} = {{")
@@ -248,6 +261,10 @@ def main():
         rasterize_face(args.font, 16, vn_cps, "vn16"),
         rasterize_face(args.font, 22, vn_cps, "vn22"),
         rasterize_face(args.font, 44, hud_cps, "hud44"),
+        rasterize_face(args.font, 32, charset(DIGITS), "hud32"),
+        rasterize_face(args.font, 72, charset(DIGITS), "hud72"),
+        rasterize_face(SERIF_FONT, 72, charset(DIGITS), "serif72"),
+        rasterize_face(SERIF_FONT, 28, charset(HEADINGS), "serif28"),
     ]
 
     total = 0
@@ -259,7 +276,7 @@ def main():
               f"meta={len(f['glyphs'])*12}B, bitmap={len(f['blob'])}B, total={sz}B")
     print(f"Total font flash size: {total} B ({total / 1024.0:.2f} KiB)")
 
-    emit_header(faces, Path(args.out), os.path.basename(args.font))
+    emit_header(faces, Path(args.out), f"{os.path.basename(args.font)}, {os.path.basename(SERIF_FONT)}")
     print(f"Wrote {args.out}")
 
     if args.verify_png:

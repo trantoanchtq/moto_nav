@@ -37,6 +37,7 @@ struct DrawLabel {
     int16_t x_px;
     int16_t y_px;
     uint8_t len;
+    uint8_t half_w;    // half of the text width, measured once per frame
     char text[49];
 };
 
@@ -62,71 +63,85 @@ struct ThemeColors {
     uint16_t hud_accent;
     uint16_t hud_warn;
     uint16_t hud_danger;
+    uint16_t on_accent;    // arrow/text on top of hud_accent
 };
 
 constexpr uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) noexcept {
     return static_cast<uint16_t>(((r & 0xF8u) << 8) | ((g & 0xFCu) << 3) | (b >> 3));
 }
 
+// Same palette as the iPhone app: slate + ivory + clay. The route is the only strong colour on the map,
+// roads no motorcycle may enter recede into dull red.
 inline const ThemeColors& get_theme(uint8_t theme_id) noexcept {
     static constexpr ThemeColors kNight = {
-        rgb565(12, 16, 24),    // bg
-        rgb565(4, 6, 10),      // road_casing
-        rgb565(56, 66, 84),    // road_c0 (alley)
-        rgb565(84, 98, 120),   // road_c1
-        rgb565(132, 146, 168), // road_c2
-        rgb565(225, 180, 76),  // road_c3 (arterial)
-        rgb565(130, 46, 54),   // road_no_moto
-        rgb565(52, 74, 98),    // road_tunnel
-        rgb565(255, 255, 255), // route_casing
-        rgb565(18, 198, 92),   // route_fill
-        rgb565(235, 242, 250), // label_text
-        rgb565(8, 12, 18),     // label_halo
-        rgb565(255, 255, 255), // veh_casing
-        rgb565(40, 175, 255),  // veh_fill
-        rgb565(18, 24, 36),    // hud_bg
-        rgb565(54, 72, 98),    // hud_border
-        rgb565(255, 255, 255), // hud_text
-        rgb565(168, 192, 220), // hud_subtext
-        rgb565(32, 220, 118),  // hud_accent
-        rgb565(255, 184, 32),  // hud_warn
-        rgb565(236, 58, 66),   // hud_danger
+        rgb565(28, 27, 25),    // bg
+        rgb565(14, 13, 12),    // road_casing
+        rgb565(76, 73, 67),    // road_c0 (alley)
+        rgb565(104, 100, 92),  // road_c1
+        rgb565(142, 137, 126), // road_c2
+        rgb565(184, 177, 162), // road_c3 (arterial)
+        rgb565(110, 42, 46),   // road_no_moto
+        rgb565(62, 72, 84),    // road_tunnel
+        rgb565(20, 14, 11),    // route_casing
+        rgb565(238, 122, 78),  // route_fill
+        rgb565(245, 243, 236), // label_text
+        rgb565(20, 19, 17),    // label_halo
+        rgb565(20, 19, 17),    // veh_casing
+        rgb565(255, 253, 248), // veh_fill
+        rgb565(40, 39, 36),    // hud_bg
+        rgb565(72, 69, 63),    // hud_border
+        rgb565(250, 249, 245), // hud_text
+        rgb565(204, 200, 189), // hud_subtext
+        rgb565(242, 142, 102), // hud_accent
+        rgb565(242, 190, 78),  // hud_warn
+        rgb565(208, 48, 44),   // hud_danger
+        rgb565(28, 20, 16),    // on_accent
     };
+    // Daylight: dark ink on ivory. A bright background washes out reflections that a black one shows.
     static constexpr ThemeColors kSunlight = {
-        rgb565(0, 0, 0),       // bg (high contrast black)
-        rgb565(24, 24, 24),    // road_casing
-        rgb565(130, 130, 130), // road_c0
-        rgb565(190, 190, 190), // road_c1
-        rgb565(245, 245, 245), // road_c2
-        rgb565(255, 220, 0),   // road_c3
-        rgb565(195, 36, 48),   // road_no_moto
-        rgb565(96, 130, 168),  // road_tunnel
+        rgb565(250, 249, 245), // bg
+        rgb565(250, 249, 245), // road_casing
+        rgb565(190, 185, 172), // road_c0
+        rgb565(156, 150, 138), // road_c1
+        rgb565(116, 111, 101), // road_c2
+        rgb565(78, 74, 66),    // road_c3
+        rgb565(232, 168, 164), // road_no_moto
+        rgb565(150, 168, 186), // road_tunnel
         rgb565(255, 255, 255), // route_casing
-        rgb565(0, 168, 64),    // route_fill (deep green + thick white casing)
-        rgb565(255, 255, 180), // label_text
-        rgb565(0, 0, 0),       // label_halo
-        rgb565(0, 0, 0),       // veh_casing
-        rgb565(0, 230, 255),   // veh_fill
-        rgb565(0, 0, 0),       // hud_bg
-        rgb565(255, 255, 255), // hud_border
-        rgb565(255, 255, 255), // hud_text
-        rgb565(255, 232, 96),  // hud_subtext
-        rgb565(0, 236, 108),   // hud_accent
-        rgb565(255, 204, 0),   // hud_warn
-        rgb565(255, 48, 48),   // hud_danger
+        rgb565(204, 78, 32),   // route_fill
+        rgb565(20, 19, 17),    // label_text
+        rgb565(250, 249, 245), // label_halo
+        rgb565(255, 255, 255), // veh_casing
+        rgb565(20, 19, 17),    // veh_fill
+        rgb565(255, 255, 255), // hud_bg
+        rgb565(176, 171, 158), // hud_border
+        rgb565(20, 19, 17),    // hud_text
+        rgb565(72, 68, 61),    // hud_subtext
+        rgb565(180, 66, 24),   // hud_accent
+        rgb565(242, 178, 40),  // hud_warn
+        rgb565(196, 28, 26),   // hud_danger
+        rgb565(255, 255, 255), // on_accent
     };
     return (theme_id == 1u) ? kSunlight : kNight;
 }
 
+// Screen layout in map mode: turn card on top (only while guiding), trip bar at the bottom, map between
+static constexpr int kTurnCardH = 80;
+static constexpr int kTripBarH = 44;
+
+// The 466 px AMOLED is round: keep the HUD out of the corners it cannot show
+constexpr int round_pad_x(int w) noexcept { return (w >= 400) ? 88 : 0; }
+constexpr int round_pad_y(int w) noexcept { return (w >= 400) ? 44 : 0; }
+
 struct FrameScene {
     int width = kDefaultW;
     int height = kDefaultH;
-    int map_y0 = 74;
-    int map_y1 = 288;
-    int veh_px_x = 120;
-    int veh_px_y = 216;
-    int veh_draw_x = 120;
-    int veh_draw_y = 216;
+    int map_y0 = 0;
+    int map_y1 = kDefaultH - kTripBarH;
+    int veh_px_x = kDefaultW / 2;
+    int veh_px_y = 0;
+    int veh_draw_x = kDefaultW / 2;
+    int veh_draw_y = 0;
     uint16_t veh_draw_hdg_cdeg = 0u;
     uint8_t theme = 0u;
     uint8_t screen_mode = 1u;
@@ -144,6 +159,8 @@ struct FrameScene {
     TrafficSignMsg traffic_sign{};
     bool has_traffic_sign = false;
     bool blink_phase = false;
+    uint16_t clock_min = 65535u; // minutes since midnight, kept running on the display itself
+    bool signal_lost = false;    // no position from the phone for a long time
     TelemetryMsg telemetry{};
     bool has_telemetry = false;
 
@@ -174,8 +191,13 @@ void draw_capsule_band(uint16_t* band_px, int w, int y0, int h,
                        int32_t x0_q4, int32_t y0_q4, int32_t x1_q4, int32_t y1_q4,
                        int32_t radius_q4, uint16_t color_native, bool swap_bytes) noexcept;
 
+// Anti-aliased triangle, corners in Q4 pixels
 void draw_triangle_band(uint16_t* band_px, int w, int y0, int h,
-                        int x0, int y0_p, int x1, int y1_p, int x2, int y2_p,
+                        int32_t x0_q4, int32_t y0_q4, int32_t x1_q4, int32_t y1_q4, int32_t x2_q4, int32_t y2_q4,
                         uint16_t color_native, bool swap_bytes) noexcept;
+
+void fill_round_rect_band(uint16_t* band_px, int w, int y0, int h,
+                          int rx, int ry, int rw, int rh, int radius,
+                          uint16_t color_native, bool swap_bytes) noexcept;
 
 } // namespace motonav

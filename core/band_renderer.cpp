@@ -23,7 +23,7 @@ inline int road_half_width_q4(uint8_t kind, uint16_t view_width_m) noexcept {
         case PolyKind::ROAD_CLASS2: return wide ? 44 : 56;  // 5.5..7 px
         case PolyKind::ROAD_CLASS3:
         case PolyKind::ROAD_NO_MOTO: return wide ? 56 : 72; // 7..9 px
-        case PolyKind::ROUTE_MAIN:  return 80; // 10 px core (+ 2px casing each side = 14 px total)
+        case PolyKind::ROUTE_MAIN:  return 88; // 11 px core (+ 2px casing each side = 15 px total)
         default: return 32;
     }
 }
@@ -195,35 +195,71 @@ void draw_capsule_band(uint16_t* band_px, int w, int y0, int h,
 }
 
 void draw_triangle_band(uint16_t* band_px, int w, int y0, int h,
-                        int x0, int y0_p, int x1, int y1_p, int x2, int y2_p,
+                        int32_t x0_q4, int32_t y0_q4, int32_t x1_q4, int32_t y1_q4, int32_t x2_q4, int32_t y2_q4,
                         uint16_t color_native, bool swap_bytes) noexcept {
     if (!band_px) return;
-    int min_y = y0_p; if (y1_p < min_y) min_y = y1_p; if (y2_p < min_y) min_y = y2_p;
-    int max_y = y0_p; if (y1_p > max_y) max_y = y1_p; if (y2_p > max_y) max_y = y2_p;
-    int min_x = x0; if (x1 < min_x) min_x = x1; if (x2 < min_x) min_x = x2;
-    int max_x = x0; if (x1 > max_x) max_x = x1; if (x2 > max_x) max_x = x2;
-
-    if (max_y < y0 || min_y >= y0 + h || max_x < 0 || min_x >= w) return;
-    if (min_y < y0) min_y = y0;
-    if (max_y >= y0 + h) max_y = y0 + h - 1;
-    if (min_x < 0) min_x = 0;
-    if (max_x >= w) max_x = w - 1;
-
-    const int area = (x1 - x0) * (y2_p - y0_p) - (y1_p - y0_p) * (x2 - x0);
+    const int32_t vx[3] = {x0_q4, x1_q4, x2_q4};
+    const int32_t vy[3] = {y0_q4, y1_q4, y2_q4};
+    const int64_t area = static_cast<int64_t>(vx[1] - vx[0]) * (vy[2] - vy[0]) -
+                         static_cast<int64_t>(vy[1] - vy[0]) * (vx[2] - vx[0]);
     if (area == 0) return;
-    const int sign = (area > 0) ? 1 : -1;
+
+    int32_t min_x = vx[0], max_x = vx[0], min_y = vy[0], max_y = vy[0];
+    // Edge function e = a*x + b*y + c (positive inside); half = e at half a pixel from the edge.
+    // 32-bit is enough (and fast on the C3) for triangles up to ~500 px on screens up to ~500 px.
+    int32_t a[3], b[3], c[3], half[3];
+    for (int i = 0; i < 3; ++i) {
+        const int n = (i + 1) % 3;
+        const int32_t sign = (area > 0) ? 1 : -1;
+        const int32_t dx = vx[n] - vx[i];
+        const int32_t dy = vy[n] - vy[i];
+        a[i] = -dy * sign;
+        b[i] = dx * sign;
+        c[i] = -(a[i] * vx[i] + b[i] * vy[i]);
+        half[i] = static_cast<int32_t>(isqrt64(static_cast<uint64_t>(dx * dx + dy * dy))) * 8;
+        if (half[i] == 0) return;
+        if (vx[i] < min_x) min_x = vx[i];
+        if (vx[i] > max_x) max_x = vx[i];
+        if (vy[i] < min_y) min_y = vy[i];
+        if (vy[i] > max_y) max_y = vy[i];
+    }
+    const int px0 = clamp_i32((min_x >> 4) - 1, 0, w);
+    const int px1 = clamp_i32((max_x >> 4) + 2, 0, w);
+    const int py0 = clamp_i32((min_y >> 4) - 1, y0, y0 + h);
+    const int py1 = clamp_i32((max_y >> 4) + 2, y0, y0 + h);
     const uint16_t solid_px = store_px(color_native, swap_bytes);
 
-    for (int py = min_y; py <= max_y; ++py) {
+    for (int py = py0; py < py1; ++py) {
         uint16_t* row = band_px + (py - y0) * w;
-        for (int px = min_x; px <= max_x; ++px) {
-            const int e0 = ((x1 - x0) * (py - y0_p) - (y1_p - y0_p) * (px - x0)) * sign;
-            const int e1 = ((x2 - x1) * (py - y1_p) - (y2_p - y1_p) * (px - x1)) * sign;
-            const int e2 = ((x0 - x2) * (py - y2_p) - (y0_p - y2_p) * (px - x2)) * sign;
-            if (e0 >= 0 && e1 >= 0 && e2 >= 0) {
+        for (int px = px0; px < px1; ++px) {
+            int32_t cover = 15;
+            for (int i = 0; i < 3 && cover > 0; ++i) {
+                const int32_t e = a[i] * (px * 16 + 8) + b[i] * (py * 16 + 8) + c[i];
+                if (e <= -half[i]) cover = 0;
+                else if (e < half[i]) {
+                    const int32_t k = ((e + half[i]) * 15) / (2 * half[i]);
+                    if (k < cover) cover = k;
+                }
+            }
+            if (cover >= 15) {
                 row[px] = solid_px;
+            } else if (cover > 0) {
+                const uint16_t bg = swap_bytes ? swap_rgb565(row[px]) : row[px];
+                row[px] = store_px(blend565(bg, color_native, static_cast<uint8_t>(cover)), swap_bytes);
             }
         }
+    }
+}
+
+void fill_round_rect_band(uint16_t* band_px, int w, int y0, int h,
+                          int rx, int ry, int rw, int rh, int radius,
+                          uint16_t color_native, bool swap_bytes) noexcept {
+    fill_rect_band(band_px, w, y0, h, rx + radius, ry, rw - 2 * radius, rh, color_native, swap_bytes);
+    fill_rect_band(band_px, w, y0, h, rx, ry + radius, rw, rh - 2 * radius, color_native, swap_bytes);
+    for (int i = 0; i < 4; ++i) { // corners: zero-length capsules
+        const int32_t cx = ((i & 1) ? (rx + rw - radius) : (rx + radius)) * 16;
+        const int32_t cy = ((i & 2) ? (ry + rh - radius) : (ry + radius)) * 16;
+        draw_capsule_band(band_px, w, y0, h, cx, cy, cx, cy, radius * 16, color_native, swap_bytes);
     }
 }
 
@@ -252,16 +288,11 @@ void BandRenderer::prepare_frame(const MapState& state, const DisplayPose& pose,
     scene.poly_count = 0u;
     scene.label_count = 0u;
 
-    // Layout geometry for 240x320 (scales cleanly for S3 466x466 too)
-    if (screen_h >= 400) {
-        scene.map_y0 = 104;
-        scene.map_y1 = screen_h - 42;
-    } else {
-        scene.map_y0 = 76;
-        scene.map_y1 = screen_h - 32;
-    }
+    // No turn card while riding without a route: the map takes the whole height
+    scene.map_y0 = scene.has_maneuver ? kTurnCardH + round_pad_y(screen_w) : 0;
+    scene.map_y1 = screen_h - kTripBarH - round_pad_y(screen_w);
     scene.veh_px_x = screen_w / 2;
-    scene.veh_px_y = scene.map_y0 + ((scene.map_y1 - scene.map_y0) * 68) / 100;
+    scene.veh_px_y = scene.map_y0 + ((scene.map_y1 - scene.map_y0) * 74) / 100;
     scene.veh_draw_x = scene.veh_px_x;
     scene.veh_draw_y = scene.veh_px_y;
     scene.veh_draw_hdg_cdeg = state.north_up ? pose.heading_cdeg : 0u;
@@ -269,6 +300,9 @@ void BandRenderer::prepare_frame(const MapState& state, const DisplayPose& pose,
     if (scene.screen_mode != 1u || !pose.valid) {
         return;
     }
+
+    // Near a turn its shape matters, and the card already names the street
+    const bool turn_close = pose.dist_to_turn_m < 150u && !scene.is_panned;
 
     const uint16_t cos_lat_q15 = (state.has_hello && state.hello.cos_lat0_q15 > 0u) ? state.hello.cos_lat0_q15 : 32189u;
     const uint16_t view_w_m = (pose.view_width_m >= 40u) ? pose.view_width_m : 135u;
@@ -428,18 +462,29 @@ void BandRenderer::prepare_frame(const MapState& state, const DisplayPose& pose,
             }
             text_buf[llen] = '\0';
 
-            if (scene.label_count < kMaxDrawLabels && llen > 0u) {
+            if (!turn_close && scene.label_count < kMaxDrawLabels && llen > 0u) {
                 int16_t sx_q4 = 0, sy_q4 = 0;
                 project_point(base_x + lx, base_y + ly, sx_q4, sy_q4);
-                const int16_t px = static_cast<int16_t>(sx_q4 >> 4);
-                const int16_t py = static_cast<int16_t>(sy_q4 >> 4);
-                if (px >= -20 && px < screen_w + 20 && py >= scene.map_y0 + 14 && py < scene.map_y1 - 8) {
-                    DrawLabel& dl = scene.labels[scene.label_count++];
-                    dl.x_px = px;
-                    dl.y_px = py;
-                    dl.len = llen;
-                    std::memcpy(dl.text, text_buf, llen + 1u);
+                int px = sx_q4 >> 4;
+                const int py = sy_q4 >> 4;
+                if (px < 0 || px >= screen_w || py < scene.map_y0 + 18 || py >= scene.map_y1 - 8) continue;
+                const int half_w = measure_text_px(kFontVn16, text_buf, llen) / 2;
+                if (half_w * 2 + 8 > screen_w) continue;
+                px = clamp_i32(px, half_w + 4, screen_w - half_w - 4); // never cut a street name at the edge
+                // One label per street, and none on top of another label or the vehicle
+                bool clash = abs_i32(px - scene.veh_draw_x) < half_w + 16 && abs_i32(py - 6 - scene.veh_draw_y) < 24;
+                for (uint8_t k = 0u; k < scene.label_count && !clash; ++k) {
+                    const DrawLabel& o = scene.labels[k];
+                    clash = (o.len == llen && std::memcmp(o.text, text_buf, llen) == 0) ||
+                            (abs_i32(py - o.y_px) < 20 && abs_i32(px - o.x_px) < half_w + o.half_w + 6);
                 }
+                if (clash) continue;
+                DrawLabel& dl = scene.labels[scene.label_count++];
+                dl.x_px = static_cast<int16_t>(px);
+                dl.y_px = static_cast<int16_t>(py);
+                dl.len = llen;
+                dl.half_w = static_cast<uint8_t>(half_w);
+                std::memcpy(dl.text, text_buf, llen + 1u);
             }
         }
     }
@@ -503,7 +548,6 @@ void BandRenderer::render_band(const FrameScene& scene, int y0, int h,
     }
 
     if (scene.screen_mode == 1u && scene.pose.valid) {
-        const int band_y1 = y0 + h - 1;
         const int map_y0 = (y0 < scene.map_y0) ? scene.map_y0 : y0;
         const int map_y1 = (y0 + h > scene.map_y1) ? scene.map_y1 : (y0 + h);
 
@@ -552,36 +596,44 @@ void BandRenderer::render_band(const FrameScene& scene, int y0, int h,
             for (uint8_t l = 0u; l < scene.label_count; ++l) {
                 const DrawLabel& dl = scene.labels[l];
                 if (dl.y_px + 8 < sub_y0 || dl.y_px - 22 >= map_y1) continue;
-                const int tw = measure_text_px(kFontVn16, dl.text, dl.len);
-                const int lx = dl.x_px - (tw / 2);
-                draw_text_band(map_px, scene.width, sub_y0, sub_h, lx + 1, dl.y_px + 1,
-                               kFontVn16, dl.text, dl.len, th.label_halo, swap_bytes);
+                const int lx = dl.x_px - dl.half_w;
+                static constexpr int8_t kHalo[4][2] = {{-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
+                for (const auto& d : kHalo) {
+                    draw_text_band(map_px, scene.width, sub_y0, sub_h, lx + d[0], dl.y_px + d[1],
+                                   kFontVn16, dl.text, dl.len, th.label_halo, swap_bytes);
+                }
                 draw_text_band(map_px, scene.width, sub_y0, sub_h, lx, dl.y_px,
                                kFontVn16, dl.text, dl.len, th.label_text, swap_bytes);
             }
 
             // Layer 5: vehicle chevron (rotates with vehicle heading when in North-Up mode)
-            if (scene.veh_draw_y + 16 >= sub_y0 && scene.veh_draw_y - 16 < map_y1 &&
-                scene.veh_draw_x + 16 >= 0 && scene.veh_draw_x - 16 < scene.width) {
-                const int vx = scene.veh_draw_x;
-                const int vy = scene.veh_draw_y;
+            if (scene.veh_draw_y + 20 >= sub_y0 && scene.veh_draw_y - 20 < map_y1 &&
+                scene.veh_draw_x + 20 >= 0 && scene.veh_draw_x - 20 < scene.width) {
                 const int32_t ch_sin = sin_q15(scene.veh_draw_hdg_cdeg);
                 const int32_t ch_cos = cos_q15(scene.veh_draw_hdg_cdeg);
-                auto rot_pt = [&](int dx, int dy, int& ox, int& oy) {
-                    // Screen +y is down; clockwise heading rotates (0, -r) -> (+sin, -cos)*r
-                    ox = vx + ((dx * ch_cos - dy * ch_sin) >> 15);
-                    oy = vy + ((dx * ch_sin + dy * ch_cos) >> 15);
+                // tip, left, notch, right in Q4 pixels around the vehicle; outline first, then fill
+                static constexpr int16_t kShape[2][4][2] = {
+                    {{0, -256}, {-192, 192}, {0, 96}, {192, 192}},
+                    {{0, -192}, {-132, 132}, {0, 58}, {132, 132}},
                 };
-                int tx, ty, lx, ly, bx, by, rx, ry;
-                rot_pt(0, -12, tx, ty); rot_pt(-10, 9, lx, ly); rot_pt(0, 4, bx, by); rot_pt(10, 9, rx, ry);
-                draw_triangle_band(map_px, scene.width, sub_y0, sub_h, tx, ty, lx, ly, bx, by, th.veh_casing, swap_bytes);
-                draw_triangle_band(map_px, scene.width, sub_y0, sub_h, tx, ty, bx, by, rx, ry, th.veh_casing, swap_bytes);
-                rot_pt(0, -9, tx, ty); rot_pt(-7, 6, lx, ly); rot_pt(0, 2, bx, by); rot_pt(7, 6, rx, ry);
-                draw_triangle_band(map_px, scene.width, sub_y0, sub_h, tx, ty, lx, ly, bx, by, th.veh_fill, swap_bytes);
-                draw_triangle_band(map_px, scene.width, sub_y0, sub_h, tx, ty, bx, by, rx, ry, th.veh_fill, swap_bytes);
+                for (int k = 0; k < 2; ++k) {
+                    int32_t x[4], y[4];
+                    for (int i = 0; i < 4; ++i) {
+                        // Screen +y is down; clockwise heading rotates (0, -r) -> (+sin, -cos)*r
+                        const int32_t dx = kShape[k][i][0];
+                        const int32_t dy = kShape[k][i][1];
+                        x[i] = scene.veh_draw_x * 16 + ((dx * ch_cos - dy * ch_sin) >> 15);
+                        y[i] = scene.veh_draw_y * 16 + ((dx * ch_sin + dy * ch_cos) >> 15);
+                    }
+                    const uint16_t col = (k == 0) ? th.veh_casing : th.veh_fill;
+                    draw_triangle_band(map_px, scene.width, sub_y0, sub_h, x[0], y[0], x[1], y[1], x[2], y[2], col, swap_bytes);
+                    draw_triangle_band(map_px, scene.width, sub_y0, sub_h, x[0], y[0], x[2], y[2], x[3], y[3], col, swap_bytes);
+                    // Cover the soft seam between the two halves
+                    draw_capsule_band(map_px, scene.width, sub_y0, sub_h, (3 * x[0] + x[2]) / 4, (3 * y[0] + y[2]) / 4,
+                                      (x[0] + 7 * x[2]) / 8, (y[0] + 7 * y[2]) / 8, 14, col, swap_bytes);
+                }
             }
         }
-        (void)band_y1;
     }
 
     // Layer 6: HUD overlays (top banner, bottom trip bar, off-route/GPS alerts, or full-screen idle/arrow/arrived)

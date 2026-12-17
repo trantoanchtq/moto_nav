@@ -345,6 +345,81 @@ void test_vietnamese_fonts() {
     CHECK(find_glyph(kFontHud44, '5')->cp == '5');
 }
 
+void test_display_hud() {
+    // Parked-screen headings use a font that only holds their own letters
+    for (const char* t : {"MotoNav", "Hôm nay đi đâu?", "Đang chờ GPS", "Mất tín hiệu", "Đã đến nơi"}) {
+        for (const char *p = t, *end = t + std::strlen(t); p < end;) {
+            const uint32_t cp = utf8_next(p, end);
+            CHECK(find_glyph(kFontSerif28, cp)->cp == cp);
+        }
+    }
+
+    static MotoNavEngine eng;
+    for (const int size : {240, 466}) {
+        const int height = (size == 240) ? 320 : 466;
+        eng.init(HW_PC_SIM, size, height, CAP_NONE, 1u);
+        MapState& st = eng.mutable_state();
+        CHECK(eng.tick_and_prepare(500u).clock_min == 65535u); // no time from the phone yet
+
+        st.trip.now_min = 23u * 60u + 59u;
+        st.trip.eta_min = 11u;
+        st.trip.rem_dist_m = 3400u;
+        st.trip.screen_mode = 1u;
+        st.has_trip = true;
+        st.trip_rx_ms = 1000u;
+        st.maneuver.type = MAN_UTURN_LEFT;
+        st.maneuver.next_type = MAN_ROUNDABOUT;
+        st.maneuver.s_turn_dm = 1000u;
+        st.maneuver.s_next_dm = 1500u;
+        std::snprintf(st.maneuver.street, sizeof(st.maneuver.street), "Rẽ trái vào Phố Phan Đình Phùng kéo dài");
+        st.has_maneuver = true;
+        st.pose.flags = FLAG_GPS_OK | FLAG_HAS_ROUTE;
+        st.pose.s_dm = 0xFFFFFFFFu;
+        st.has_pose = true;
+        st.pose_rx_ms = 1000u;
+        eng.tick_and_prepare(1000u);
+        CHECK(eng.last_display_pose().dist_to_turn_m == kDistUnknown); // not "0 m" before the route is matched
+        st.pose.s_dm = 150u;
+        eng.tick_and_prepare(1000u);
+        CHECK(eng.last_display_pose().dist_to_turn_m == 85u);
+
+        LaneInfoMsg lm{};
+        lm.count = 3u;
+        lm.flags = LANE_FLAG_DIVIDER;
+        lm.dist_m = 120u;
+        lm.lanes[0] = LANE_DIR_STRAIGHT | LANE_FORBID_MOTO;
+        lm.lanes[1] = LANE_DIR_LEFT | LANE_DIR_UTURN;
+        lm.lanes[2] = LANE_DIR_STRAIGHT | LANE_DIR_RIGHT | LANE_RECOMMENDED;
+        eng.set_lane_info(lm);
+        TrafficSignMsg ts{};
+        ts.speed_limit_kmh = 50u;
+        ts.alert_count = 1u;
+        ts.alerts[0].sign_type = SIGN_CAM_SPEED;
+        ts.alerts[0].s_alert_dm = 0xFFFFFFFFu;
+        ts.alerts[0].dist_m = 140u;
+        eng.set_traffic_sign(ts);
+
+        // Every shape must come out the same however the screen is cut into bands
+        std::vector<uint16_t> whole(static_cast<size_t>(size * height)), bands(whole.size());
+        for (uint8_t mode = 0u; mode <= 3u; ++mode) {
+            st.trip.screen_mode = mode;
+            eng.tick_and_prepare(1000u);
+            eng.render_band(0, height, whole.data(), false);
+            for (int y = 0; y < height; y += 7) {
+                eng.render_band(y, (y + 7 <= height) ? 7 : height - y, bands.data() + y * size, false);
+            }
+            CHECK(whole == bands);
+        }
+
+        CHECK(eng.scene().clock_min == 1439u);
+        eng.tick_and_prepare(1000u + 29000u);
+        CHECK(!eng.scene().signal_lost);
+        eng.tick_and_prepare(1000u + 120000u); // phone gone: say so, and keep the clock running past midnight
+        CHECK(eng.scene().signal_lost && !eng.last_display_pose().valid);
+        CHECK(eng.scene().clock_min == 1u);
+    }
+}
+
 void test_dead_reckoning_and_can() {
     MapState ms;
     ms.reset(1u);
@@ -766,6 +841,7 @@ int main(int argc, char** argv) {
     test_lru_tile_eviction();
     test_vietnamese_fonts();
     test_dead_reckoning_and_can();
+    test_display_hud();
     test_band_render_and_png(out_dir);
     test_audit_regressions();
 

@@ -119,6 +119,7 @@ struct MapState {
 
     TripClockMsg trip{};
     bool has_trip = false;
+    uint32_t trip_rx_ms = 0u;
 
     ViewCfgMsg view_cfg{};
 

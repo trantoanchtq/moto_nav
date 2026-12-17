@@ -178,6 +178,7 @@ void MotoNavEngine::on_message(const ParsedMessage& msg) noexcept {
                 state_.trip = m;
                 if (m.screen_mode == 0xFFu) state_.trip.screen_mode = prev_mode;
                 state_.has_trip = true;
+                state_.trip_rx_ms = current_ms_;
                 ++rx_msgs_ok_;
             } else {
                 ++rx_msgs_err_;
@@ -250,6 +251,9 @@ void MotoNavEngine::process_rx(uint32_t now_ms) noexcept {
 const FrameScene& MotoNavEngine::tick_and_prepare(uint32_t now_ms) noexcept {
     current_ms_ = now_ms;
     last_pose_ = dr_.update(state_, now_ms);
+    // Phone gone for long: an old map with an old speed is worse than saying so
+    const bool signal_lost = state_.has_pose && (now_ms - state_.pose_rx_ms > 30000u);
+    if (signal_lost) last_pose_.valid = false;
     if (last_pose_.valid) {
         const int32_t cam_x_u = (last_pose_.x_q4 >> 4) + state_.pan_x_u;
         const int32_t cam_y_u = (last_pose_.y_q4 >> 4) + state_.pan_y_u;
@@ -271,6 +275,11 @@ const FrameScene& MotoNavEngine::tick_and_prepare(uint32_t now_ms) noexcept {
     }
     renderer_.prepare_frame(state_, last_pose_, screen_w_, screen_h_, scene_);
     scene_.blink_phase = ((now_ms / 400u) & 1u) != 0u;
+    scene_.signal_lost = signal_lost;
+    // The phone only sends the time while positions arrive, so the display keeps counting on its own
+    scene_.clock_min = (state_.has_trip && state_.trip.now_min < 1440u)
+        ? static_cast<uint16_t>((state_.trip.now_min + (now_ms - state_.trip_rx_ms) / 60000u) % 1440u)
+        : static_cast<uint16_t>(65535u);
     return scene_;
 }
 

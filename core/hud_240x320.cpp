@@ -9,387 +9,467 @@ namespace motonav {
 
 namespace {
 
-inline void format_dist_text(uint32_t dist_m, char* buf, size_t cap) noexcept {
-    if (dist_m < 1000u) {
-        std::snprintf(buf, cap, "%u m", static_cast<unsigned>(dist_m));
-    } else if (dist_m < 10000u) {
-        const unsigned km = static_cast<unsigned>(dist_m / 1000u);
-        const unsigned tenth = static_cast<unsigned>((dist_m % 1000u) / 100u);
-        std::snprintf(buf, cap, "%u.%u km", km, tenth);
-    } else {
-        std::snprintf(buf, cap, "%u km", static_cast<unsigned>((dist_m + 500u) / 1000u));
+constexpr uint16_t kWhite = rgb565(255, 255, 255);
+constexpr uint16_t kInk = rgb565(28, 27, 25); // text on amber
+constexpr int kLaneBarH = 40;
+
+// One band of the screen plus the drawing calls the HUD needs
+struct Canvas {
+    uint16_t* px;
+    int w;
+    int y0;
+    int h;
+    bool swap;
+    int l; // usable area: left edge, right edge, top
+    int r;
+    int t;
+
+    bool hits(int y, int height) const noexcept { return y < y0 + h && y + height > y0; }
+    void rect(int x, int y, int rw, int rh, uint16_t c) const noexcept {
+        fill_rect_band(px, w, y0, h, x, y, rw, rh, c, swap);
     }
+    void round_rect(int x, int y, int rw, int rh, int r, uint16_t c) const noexcept {
+        fill_round_rect_band(px, w, y0, h, x, y, rw, rh, r, c, swap);
+    }
+    void disc(int32_t cx_q4, int32_t cy_q4, int32_t r_q4, uint16_t c) const noexcept {
+        draw_capsule_band(px, w, y0, h, cx_q4, cy_q4, cx_q4, cy_q4, r_q4, c, swap);
+    }
+    void text(int x, int base, const FontFace& f, const char* s, size_t len, uint16_t c) const noexcept {
+        draw_text_band(px, w, y0, h, x, base, f, s, len, c, swap);
+    }
+    void text(int x, int base, const FontFace& f, const char* s, uint16_t c) const noexcept {
+        text(x, base, f, s, std::strlen(s), c);
+    }
+    void text_center(int cx, int base, const FontFace& f, const char* s, uint16_t c) const noexcept {
+        text(cx - measure_text_px(f, s, std::strlen(s)) / 2, base, f, s, c);
+    }
+    void text_right(int right, int base, const FontFace& f, const char* s, uint16_t c) const noexcept {
+        text(right - measure_text_px(f, s, std::strlen(s)), base, f, s, c);
+    }
+};
+
+int width_of(const FontFace& f, const char* s) noexcept { return measure_text_px(f, s, std::strlen(s)); }
+
+// Street name on one line: 22 px, else 16 px, else cut at a whole letter with "…"
+void draw_fitted(const Canvas& c, int x, int base, int max_w, const char* s, size_t len,
+                 uint16_t col, bool centered) noexcept {
+    if (len == 0u || !c.hits(base - 26, 36)) return;
+    const FontFace& f = (measure_text_px(kFontVn22, s, len) <= max_w) ? kFontVn22 : kFontVn16;
+    int tw = measure_text_px(f, s, len);
+    const char* tail = "";
+    if (tw > max_w) {
+        tail = "…";
+        const int room = max_w - width_of(f, tail);
+        const char* p = s;
+        const char* end = s + len;
+        const char* cut = s;
+        tw = 0;
+        while (p < end) {
+            const char ch = *p;
+            const GlyphMetric* g = find_glyph(f, utf8_next(p, end));
+            const int adv = g ? g->adv : 0;
+            if (tw + adv > room) break;
+            tw += adv;
+            if (ch != ' ') cut = p;
+        }
+        len = static_cast<size_t>(cut - s);
+        tw = measure_text_px(f, s, len);
+    }
+    const int x0 = centered ? x + (max_w - tw - width_of(f, tail)) / 2 : x;
+    c.text(x0, base, f, s, len, col);
+    c.text(x0 + tw, base, f, tail, col);
 }
 
-void draw_maneuver_icon(uint16_t* band_px, int w, int y0, int h,
-                        int cx, int cy, int size, uint8_t type, uint8_t exit_no,
-                        uint16_t color, uint16_t bg_color, bool swap_bytes) noexcept {
-    const int32_t stem_r = (size >= 40) ? 48 : 32; // 2..3 px radius
-    const int32_t half = size / 2;
-    const int32_t q_cx = cx * 16;
-    const int32_t q_cy = cy * 16;
-    const int32_t q_bot = (cy + half - 2) * 16;
-    const int32_t q_top = (cy - half + 4) * 16;
+// Map apps send whole instructions ("Rẽ phải vào Phố X"); the arrow already says the first half
+void draw_street(const Canvas& c, const ManeuverMsg& m, int base, uint16_t col, bool centered) noexcept {
+    static constexpr char kInto[] = " vào ";
+    const char* hit = std::strstr(m.street, kInto);
+    const char* s = (hit && hit[sizeof(kInto) - 1u] != '\0') ? hit + sizeof(kInto) - 1u : m.street;
+    draw_fitted(c, c.l + 10, base, c.r - c.l - 20, s, std::strlen(s), col, centered);
+}
 
-    auto draw_head = [&](int hx, int hy, int dx, int dy) {
-        // Orthogonal perpendicular
-        const int px = -dy;
-        const int py = dx;
-        draw_triangle_band(band_px, w, y0, h,
-                           hx + dx * 6, hy + dy * 6,
-                           hx - dx * 3 + px * 6, hy - dy * 3 + py * 6,
-                           hx - dx * 3 - px * 6, hy - dy * 3 - py * 6,
-                           color, swap_bytes);
+struct Distance {
+    char num[8];
+    const char* unit;
+};
+
+// Rounded so the digits do not flicker at 30 fps: 5 m steps below 100 m, 10 m below 1 km, then 0,1 km
+Distance format_distance(uint32_t m) noexcept {
+    Distance d{};
+    if (m == kDistUnknown) { // position on the route not known yet
+        d.unit = "– m";
+        return d;
+    }
+    m = (m < 100u) ? (m + 2u) / 5u * 5u : (m < 1000u) ? (m + 5u) / 10u * 10u : m;
+    d.unit = (m < 1000u) ? "m" : "km";
+    if (m < 1000u) {
+        std::snprintf(d.num, sizeof(d.num), "%u", static_cast<unsigned>(m));
+    } else if (m < 9950u) {
+        const unsigned tenths = static_cast<unsigned>((m + 50u) / 100u);
+        std::snprintf(d.num, sizeof(d.num), "%u,%u", tenths / 10u, tenths % 10u);
+    } else {
+        const uint32_t km = (m + 500u) / 1000u;
+        std::snprintf(d.num, sizeof(d.num), "%u", static_cast<unsigned>(km > 9999u ? 9999u : km));
+    }
+    return d;
+}
+
+void format_clock(uint16_t minutes, char (&out)[8]) noexcept {
+    std::snprintf(out, sizeof(out), "%02u:%02u", static_cast<unsigned>(minutes / 60u % 24u),
+                  static_cast<unsigned>(minutes % 60u));
+}
+
+// Turn arrow in a size x size box. Shapes live on a 24-unit grid, in tenths of a unit;
+// left turns are the mirrored right turns.
+void draw_maneuver(const Canvas& c, int cx, int cy, int size, uint8_t type, uint8_t exit_no,
+                   uint16_t col, uint16_t bg) noexcept {
+    if (!c.hits(cy - size / 2 - 2, size + 4)) return;
+    int mirror = 1;
+    uint8_t shape = type;
+    switch (type) {
+        case MAN_LEFT: case MAN_ALLEY_LEFT: mirror = -1; shape = MAN_RIGHT; break;
+        case MAN_ALLEY_RIGHT: shape = MAN_RIGHT; break;
+        case MAN_SLIGHT_LEFT: mirror = -1; shape = MAN_SLIGHT_RIGHT; break;
+        case MAN_SHARP_LEFT: mirror = -1; shape = MAN_SHARP_RIGHT; break;
+        case MAN_UTURN_LEFT: mirror = -1; shape = MAN_UTURN_RIGHT; break;
+        default: break;
+    }
+    const auto q4 = [size](int tenths) noexcept { return static_cast<int32_t>(tenths * size * 16 / 240); };
+    const auto X = [&](int u) noexcept { return cx * 16 + q4(u * mirror); };
+    const auto Y = [&](int u) noexcept { return cy * 16 + q4(u); };
+    const auto line = [&](int x0, int y0, int x1, int y1) noexcept {
+        draw_capsule_band(c.px, c.w, c.y0, c.h, X(x0), Y(y0), X(x1), Y(y1), q4(18), col, c.swap);
+    };
+    // Arrow head: base centre (x, y), unit direction in 1/100, scale in percent
+    const auto head = [&](int x, int y, int dx, int dy, int pct) noexcept {
+        const int len = 88 * pct / 100;
+        const int half = 70 * pct / 100;
+        draw_triangle_band(c.px, c.w, c.y0, c.h,
+                           X(x + dx * len / 100), Y(y + dy * len / 100),
+                           X(x - dy * half / 100), Y(y + dx * half / 100),
+                           X(x + dy * half / 100), Y(y - dx * half / 100), col, c.swap);
     };
 
-    switch (type) {
-        case MAN_LEFT:
-        case MAN_ALLEY_LEFT: {
-            draw_capsule_band(band_px, w, y0, h, q_cx + 48, q_bot, q_cx + 48, q_cy - 32, stem_r, color, swap_bytes);
-            draw_capsule_band(band_px, w, y0, h, q_cx + 48, q_cy - 32, (cx - half + 8) * 16, q_cy - 32, stem_r, color, swap_bytes);
-            draw_head(cx - half + 8, cy - 2, -1, 0);
-            break;
-        }
+    switch (shape) {
         case MAN_RIGHT:
-        case MAN_ALLEY_RIGHT: {
-            draw_capsule_band(band_px, w, y0, h, q_cx - 48, q_bot, q_cx - 48, q_cy - 32, stem_r, color, swap_bytes);
-            draw_capsule_band(band_px, w, y0, h, q_cx - 48, q_cy - 32, (cx + half - 8) * 16, q_cy - 32, stem_r, color, swap_bytes);
-            draw_head(cx + half - 8, cy - 2, 1, 0);
+            line(-75, 100, -75, -35);
+            line(-75, -35, 28, -35);
+            head(24, -35, 100, 0, 100);
             break;
-        }
-        case MAN_SLIGHT_LEFT: {
-            draw_capsule_band(band_px, w, y0, h, q_cx + 32, q_bot, q_cx + 32, q_cy, stem_r, color, swap_bytes);
-            draw_capsule_band(band_px, w, y0, h, q_cx + 32, q_cy, (cx - half + 10) * 16, q_top + 32, stem_r, color, swap_bytes);
-            draw_head(cx - half + 10, cy - half + 6, -1, -1);
+        case MAN_SLIGHT_RIGHT:
+            line(-40, 100, -40, 15);
+            line(-40, 15, 22, -47);
+            head(20, -45, 71, -71, 100);
             break;
-        }
-        case MAN_SLIGHT_RIGHT: {
-            draw_capsule_band(band_px, w, y0, h, q_cx - 32, q_bot, q_cx - 32, q_cy, stem_r, color, swap_bytes);
-            draw_capsule_band(band_px, w, y0, h, q_cx - 32, q_cy, (cx + half - 10) * 16, q_top + 32, stem_r, color, swap_bytes);
-            draw_head(cx + half - 10, cy - half + 6, 1, -1);
-            break;
-        }
-        case MAN_SHARP_LEFT:
-        case MAN_UTURN_LEFT: {
-            draw_capsule_band(band_px, w, y0, h, q_cx + 64, q_bot, q_cx + 64, q_top + 64, stem_r, color, swap_bytes);
-            draw_capsule_band(band_px, w, y0, h, q_cx + 64, q_top + 64, q_cx - 64, q_top + 64, stem_r, color, swap_bytes);
-            draw_capsule_band(band_px, w, y0, h, q_cx - 64, q_top + 64, q_cx - 64, q_cy + 48, stem_r, color, swap_bytes);
-            draw_head(cx - 4, cy + 4, 0, 1);
-            break;
-        }
         case MAN_SHARP_RIGHT:
-        case MAN_UTURN_RIGHT: {
-            draw_capsule_band(band_px, w, y0, h, q_cx - 64, q_bot, q_cx - 64, q_top + 64, stem_r, color, swap_bytes);
-            draw_capsule_band(band_px, w, y0, h, q_cx - 64, q_top + 64, q_cx + 64, q_top + 64, stem_r, color, swap_bytes);
-            draw_capsule_band(band_px, w, y0, h, q_cx + 64, q_top + 64, q_cx + 64, q_cy + 48, stem_r, color, swap_bytes);
-            draw_head(cx + 4, cy + 4, 0, 1);
+            line(-75, 100, -75, -80);
+            line(-75, -80, 12, 7);
+            head(10, 5, 71, 71, 100);
             break;
-        }
+        case MAN_UTURN_RIGHT:
+            line(-65, 100, -65, -35);
+            line(-65, -35, -50, -70);
+            line(-50, -70, -15, -85);
+            line(-15, -85, 20, -70);
+            line(20, -70, 35, -35);
+            line(35, -35, 35, 12);
+            head(35, 8, 0, 100, 100);
+            break;
         case MAN_ROUNDABOUT: {
-            draw_capsule_band(band_px, w, y0, h, q_cx, q_cy, q_cx, q_cy, (half - 6) * 16, color, swap_bytes);
-            draw_capsule_band(band_px, w, y0, h, q_cx, q_cy, q_cx, q_cy, (half - 11) * 16, bg_color, swap_bytes);
-            draw_capsule_band(band_px, w, y0, h, q_cx, q_bot, q_cx, q_cy + (half - 9) * 16, stem_r, color, swap_bytes);
+            c.disc(X(0), Y(-25), q4(93), col);
+            c.disc(X(0), Y(-25), q4(57), bg);
+            line(0, 100, 0, 70);
+            head(75, -12, 0, -100, 60); // traffic circulates counter-clockwise
             if (exit_no > 0u && exit_no < 10u) {
-                char eb[4] = {static_cast<char>('0' + exit_no), '\0', 0, 0};
-                const int tw = measure_text_px(kFontVn16, eb, 1u);
-                draw_text_band(band_px, w, y0, h, cx - tw / 2, cy + 6, kFontVn16, eb, 1u, color, swap_bytes);
+                const char digit[2] = {static_cast<char>('0' + exit_no), '\0'};
+                const FontFace& f = (size >= 96) ? kFontHud44 : kFontVn16;
+                c.text_center(X(0) / 16, Y(-25) / 16 + f.pixel_size * 36 / 100, f, digit, col);
             }
             break;
         }
-        case MAN_ARRIVE: {
-            draw_capsule_band(band_px, w, y0, h, q_cx, q_cy - 32, q_cx, q_cy - 32, (half - 8) * 16, color, swap_bytes);
-            draw_capsule_band(band_px, w, y0, h, q_cx, q_cy - 32, q_cx, q_cy - 32, 48, bg_color, swap_bytes);
-            draw_capsule_band(band_px, w, y0, h, q_cx, q_cy + 48, q_cx, q_bot, stem_r, color, swap_bytes);
+        case MAN_ARRIVE:
+            c.disc(X(0), Y(-40), q4(72), col);
+            draw_triangle_band(c.px, c.w, c.y0, c.h, X(-66), Y(-12), X(66), Y(-12), X(0), Y(110), col, c.swap);
+            c.disc(X(0), Y(-40), q4(28), bg);
             break;
-        }
-        default: { // STRAIGHT / DEPART
-            draw_capsule_band(band_px, w, y0, h, q_cx, q_bot, q_cx, q_top + 64, stem_r, color, swap_bytes);
-            draw_head(cx, cy - half + 8, 0, -1);
+        default: // straight on / depart
+            line(0, 100, 0, -25);
+            head(0, -22, 0, -100, 100);
             break;
-        }
     }
 }
 
-void draw_bottom_trip_bar(const FrameScene& scene, int y0, int h,
-                          uint16_t* band_px, bool swap_bytes) noexcept {
-    const ThemeColors& th = get_theme(scene.theme);
-    const int bar_h = 32;
-    const int bar_y = scene.height - bar_h;
-    if (y0 + h <= bar_y || y0 >= scene.height) return;
+bool just_arrived(const FrameScene& s) noexcept {
+    return s.has_maneuver && s.maneuver.type == MAN_ARRIVE && s.pose.dist_to_turn_m <= 20u;
+}
 
-    fill_rect_band(band_px, scene.width, y0, h, 0, bar_y, scene.width, bar_h, th.hud_bg, swap_bytes);
-    fill_rect_band(band_px, scene.width, y0, h, 0, bar_y, scene.width, 1, th.hud_border, swap_bytes);
+void draw_turn_card(const Canvas& c, const FrameScene& s, const ThemeColors& th) noexcept {
+    if (!s.has_maneuver || !c.hits(0, s.map_y0)) return;
+    const ManeuverMsg& m = s.maneuver;
+    const int x = c.l + 66;
+    c.rect(0, 0, c.w, s.map_y0, th.hud_bg);
+    c.rect(0, s.map_y0 - 1, c.w, 1, th.hud_border);
+    draw_maneuver(c, c.l + 32, c.t + 28, 46, m.type, m.exit_or_mod, th.hud_accent, th.hud_bg);
 
-    const int base_y = bar_y + 22;
-    const uint32_t v_kmh = (static_cast<uint32_t>(scene.pose.speed_cmps) * 36u + 500u) / 1000u;
-    const bool overspeed = scene.has_traffic_sign &&
-                           is_traffic_overspeed(scene.traffic_sign, scene.pose.speed_cmps);
-
-    char spd_buf[20];
-    std::snprintf(spd_buf, sizeof(spd_buf), "%u km/h", static_cast<unsigned>(v_kmh));
-    draw_text_band(band_px, scene.width, y0, h, 8, base_y,
-                   kFontVn16, spd_buf, std::strlen(spd_buf),
-                   overspeed ? th.hud_danger : th.hud_accent, swap_bytes, 86);
-
-    if (scene.has_trip) {
-        char rem_buf[20];
-        format_dist_text(scene.trip.rem_dist_m, rem_buf, sizeof(rem_buf));
-        const int rw = measure_text_px(kFontVn16, rem_buf, std::strlen(rem_buf));
-        draw_text_band(band_px, scene.width, y0, h, (scene.width - rw) / 2, base_y,
-                       kFontVn16, rem_buf, std::strlen(rem_buf), th.hud_text, swap_bytes);
-
-        char right_buf[20];
-        if (scene.trip.now_min < 1440u) {
-            std::snprintf(right_buf, sizeof(right_buf), "%02u:%02u",
-                          static_cast<unsigned>(scene.trip.now_min / 60u),
-                          static_cast<unsigned>(scene.trip.now_min % 60u));
-        } else if (scene.trip.phone_bat <= 100u) {
-            std::snprintf(right_buf, sizeof(right_buf), "%u%%", static_cast<unsigned>(scene.trip.phone_bat));
-        } else {
-            right_buf[0] = '\0';
+    if (just_arrived(s)) {
+        c.text(x, c.t + 40, kFontSerif28, "Đã đến nơi", th.hud_text);
+    } else {
+        const Distance d = format_distance(s.pose.dist_to_turn_m);
+        c.text(x, c.t + 44, kFontHud44, d.num, th.hud_text);
+        c.text(x + width_of(kFontHud44, d.num) + 5, c.t + 44, kFontVn22, d.unit, th.hud_text);
+        // The turn after this one, only when there is no time to read it later
+        if (m.next_type != MAN_NONE && m.s_next_dm > m.s_turn_dm && m.s_next_dm - m.s_turn_dm <= 2000u) {
+            c.text_center(c.r - 24, c.t + 18, kFontVn16, "rồi", th.hud_subtext);
+            draw_maneuver(c, c.r - 24, c.t + 36, 26, m.next_type, 0u, th.hud_subtext, th.hud_bg);
         }
-        if (right_buf[0] != '\0') {
-            const int tw = measure_text_px(kFontVn16, right_buf, std::strlen(right_buf));
-            draw_text_band(band_px, scene.width, y0, h, scene.width - tw - 8, base_y,
-                           kFontVn16, right_buf, std::strlen(right_buf), th.hud_subtext, swap_bytes);
+    }
+    draw_street(c, m, c.t + 70, th.hud_subtext, false);
+}
+
+void draw_trip_bar(const Canvas& c, const FrameScene& s, const ThemeColors& th) noexcept {
+    const int y = s.map_y1;
+    const int x = c.l + 10;
+    if (!c.hits(y, s.height - y)) return;
+    c.rect(0, y, c.w, s.height - y, th.hud_bg);
+    c.rect(0, y, c.w, 1, th.hud_border);
+
+    const bool over = s.has_traffic_sign && is_traffic_overspeed(s.traffic_sign, s.pose.speed_cmps);
+    char speed[8];
+    std::snprintf(speed, sizeof(speed), "%u",
+                  static_cast<unsigned>((static_cast<uint32_t>(s.pose.speed_cmps) * 36u + 500u) / 1000u));
+    const int num_w = width_of(kFontHud32, speed);
+    if (over) c.rect(0, y, x + num_w + 5 + width_of(kFontVn16, "km/h") + 10, s.height - y, th.hud_danger);
+    c.text(x, y + 33, kFontHud32, speed, over ? kWhite : th.hud_text);
+    c.text(x + num_w + 5, y + 33, kFontVn16, "km/h", over ? kWhite : th.hud_subtext);
+
+    char clock[8];
+    if (!s.has_trip || s.trip.rem_dist_m == 0u) {
+        if (s.clock_min < 1440u) {
+            format_clock(s.clock_min, clock);
+            c.text_right(c.r - 10, y + 30, kFontVn22, clock, th.hud_text);
         }
+        return;
+    }
+    const Distance d = format_distance(s.trip.rem_dist_m);
+    char line[24];
+    std::snprintf(line, sizeof(line), "%s %s", d.num, d.unit);
+    c.text_right(c.r - 10, y + 19, kFontVn16, line, th.hud_text);
+    // Older app versions always send 0 minutes: show the time of day instead of a wrong arrival
+    const bool has_eta = s.trip.now_min < 1440u && s.trip.eta_min < 1440u &&
+                         (s.trip.eta_min > 0u || s.trip.rem_dist_m < 500u);
+    if (has_eta) {
+        format_clock(static_cast<uint16_t>(s.trip.now_min + s.trip.eta_min), clock);
+        std::snprintf(line, sizeof(line), "tới %s", clock);
+        c.text_right(c.r - 10, y + 38, kFontVn16, line, th.hud_text);
+    } else if (s.clock_min < 1440u) {
+        format_clock(s.clock_min, clock);
+        c.text_right(c.r - 10, y + 38, kFontVn16, clock, th.hud_subtext);
     }
 }
 
-void draw_lane_bar(const FrameScene& scene, int y0, int h, int bar_y,
-                   uint16_t* band_px, bool swap_bytes) noexcept {
-    if (!scene.has_lane_info || scene.lane_info.count == 0u || scene.lane_info.count > 8u) return;
-    const int bar_h = 36;
-    if (y0 + h <= bar_y || y0 >= bar_y + bar_h) return;
+// Lanes: the ones to use are filled with the route colour, the ones motorcycles may not enter are red with an X
+void draw_lane_bar(const Canvas& c, const FrameScene& s, const ThemeColors& th, int y) noexcept {
+    const LaneInfoMsg& li = s.lane_info;
+    if (!s.has_lane_info || li.count == 0u || li.count > 8u || !c.hits(y, kLaneBarH)) return;
+    c.rect(0, y, c.w, kLaneBarH, th.hud_bg);
+    c.rect(0, y + kLaneBarH - 1, c.w, 1, th.hud_border);
 
-    const ThemeColors& th = get_theme(scene.theme);
-    const LaneInfoMsg& li = scene.lane_info;
-
-    fill_rect_band(band_px, scene.width, y0, h, 0, bar_y, scene.width, bar_h, th.hud_bg, swap_bytes);
-    fill_rect_band(band_px, scene.width, y0, h, 0, bar_y + bar_h - 1, scene.width, 1, th.hud_border, swap_bytes);
-
-    int left_x = 4;
+    int left = c.l + 6;
     if (li.dist_m > 0u) {
-        char dbuf[16];
-        std::snprintf(dbuf, sizeof(dbuf), "%um", static_cast<unsigned>(li.dist_m));
-        const int dw = measure_text_px(kFontVn16, dbuf, std::strlen(dbuf));
-        draw_text_band(band_px, scene.width, y0, h, 6, bar_y + 23,
-                       kFontVn16, dbuf, std::strlen(dbuf), th.hud_warn, swap_bytes, 64);
-        left_x = 10 + dw;
+        char dist[12];
+        std::snprintf(dist, sizeof(dist), "%u m", static_cast<unsigned>(li.dist_m));
+        c.text(c.l + 10, y + 26, kFontVn16, dist, th.hud_text);
+        left = c.l + 18 + width_of(kFontVn16, dist);
     }
-
-    const int count = static_cast<int>(li.count);
-    const int gap = 3;
-    const int avail_w = scene.width - left_x - 4;
-    int cell_w = (avail_w - (count - 1) * gap) / count;
+    const int count = li.count;
+    const int gap = 4;
+    int cell_w = (c.r - left - 6 - (count - 1) * gap) / count;
     if (cell_w > 46) cell_w = 46;
-    if (cell_w < 16) cell_w = 16;
-    const int total_w = count * cell_w + (count - 1) * gap;
-    const int start_x = left_x + ((avail_w - total_w) / 2);
-    const int cell_h = 30;
-    const int cell_y = bar_y + 3;
-
-    const uint16_t ban_bg = (scene.theme == 1u) ? rgb565(150, 0, 0) : rgb565(112, 16, 22);
-    const uint16_t ban_bd = rgb565(255, 72, 72);
-    const uint16_t rec_bg = (scene.theme == 1u) ? rgb565(0, 96, 36) : rgb565(12, 68, 36);
-    const uint16_t ok_bg  = (scene.theme == 1u) ? rgb565(18, 18, 18) : rgb565(24, 32, 46);
-    const uint16_t brt_bar = rgb565(255, 160, 0);
-    const uint16_t div_col = rgb565(255, 212, 0);
-    const uint16_t white = rgb565(255, 255, 255);
+    const int cell_h = 32;
+    const int top = y + 4;
+    const int start = left + (c.r - left - 6 - count * cell_w - (count - 1) * gap) / 2;
 
     for (int i = 0; i < count; ++i) {
-        const uint8_t entry = li.lanes[i];
-        const bool forbid = (entry & LANE_FORBID_MOTO) != 0u;
-        const bool rec = !forbid && ((entry & LANE_RECOMMENDED) != 0u);
-        const bool brt = (entry & LANE_BUS_BRT) != 0u;
+        const uint8_t e = li.lanes[i];
+        const bool forbid = (e & LANE_FORBID_MOTO) != 0u;
+        const bool rec = !forbid && (e & LANE_RECOMMENDED) != 0u;
+        const int x = start + i * (cell_w + gap);
+        const int mx = x + cell_w / 2;
+        const int my = top + cell_h / 2;
+        c.round_rect(x, top, cell_w, cell_h, 6, forbid ? th.hud_danger : rec ? th.hud_accent : th.hud_border);
+        if (!forbid && !rec) c.round_rect(x + 1, top + 1, cell_w - 2, cell_h - 2, 5, th.bg);
+        if ((e & LANE_BUS_BRT) != 0u) c.rect(x + 6, top + 2, cell_w - 12, 3, th.hud_warn);
 
-        const int cx0 = start_x + i * (cell_w + gap);
-        const uint16_t bg = forbid ? ban_bg : (rec ? rec_bg : ok_bg);
-        const uint16_t bd = forbid ? ban_bd : (rec ? th.hud_accent : th.hud_border);
-
-        fill_rect_band(band_px, scene.width, y0, h, cx0, cell_y, cell_w, cell_h, bg, swap_bytes);
-        fill_rect_band(band_px, scene.width, y0, h, cx0, cell_y, cell_w, 1, bd, swap_bytes);
-        fill_rect_band(band_px, scene.width, y0, h, cx0, cell_y + cell_h - 1, cell_w, 1, bd, swap_bytes);
-        fill_rect_band(band_px, scene.width, y0, h, cx0, cell_y, 1, cell_h, bd, swap_bytes);
-        fill_rect_band(band_px, scene.width, y0, h, cx0 + cell_w - 1, cell_y, 1, cell_h, bd, swap_bytes);
-
-        if (brt) {
-            fill_rect_band(band_px, scene.width, y0, h, cx0 + 1, cell_y + 1, cell_w - 2, 3, brt_bar, swap_bytes);
-        }
-
-        const int mx = cx0 + cell_w / 2;
-        const int my = cell_y + cell_h / 2 + (brt ? 1 : 0);
-
+        const auto line = [&](int x0, int y0, int x1, int y1, uint16_t col) noexcept {
+            draw_capsule_band(c.px, c.w, c.y0, c.h, x0 * 16, y0 * 16, x1 * 16, y1 * 16, 22, col, c.swap);
+        };
         if (forbid) {
-            // Bold white X inside red cell — unmistakable forbidden motorcycle lane
-            const int rx = (cell_w >= 30) ? 7 : 5;
-            const int ry = 7;
-            draw_capsule_band(band_px, scene.width, y0, h,
-                              (mx - rx) * 16, (my - ry) * 16,
-                              (mx + rx) * 16, (my + ry) * 16,
-                              24, white, swap_bytes);
-            draw_capsule_band(band_px, scene.width, y0, h,
-                              (mx + rx) * 16, (my - ry) * 16,
-                              (mx - rx) * 16, (my + ry) * 16,
-                              24, white, swap_bytes);
+            const int r = (cell_w >= 30) ? 6 : 4;
+            line(mx - r, my - r + 1, mx + r, my + r + 1, kWhite);
+            line(mx + r, my - r + 1, mx - r, my + r + 1, kWhite);
         } else {
-            const uint16_t arrow_col = rec ? th.hud_accent : white;
-            const int stem_bot_q4 = (cell_y + cell_h - 5) * 16;
-            const int stem_top_q4 = (cell_y + 7) * 16;
-            const int mid_y_q4 = (my + 2) * 16;
-            const bool go_str = (entry & LANE_DIR_STRAIGHT) != 0u;
-            const bool go_l = (entry & LANE_DIR_LEFT) != 0u;
-            const bool go_r = (entry & LANE_DIR_RIGHT) != 0u;
-            const bool go_u = (entry & LANE_DIR_UTURN) != 0u;
-
-            if (go_str || (!go_l && !go_r && !go_u)) {
-                draw_capsule_band(band_px, scene.width, y0, h, mx * 16, stem_bot_q4, mx * 16, stem_top_q4 + 32, 20, arrow_col, swap_bytes);
-                draw_triangle_band(band_px, scene.width, y0, h,
-                                   mx, cell_y + 4, mx - 4, cell_y + 10, mx + 4, cell_y + 10,
-                                   arrow_col, swap_bytes);
-            } else {
-                draw_capsule_band(band_px, scene.width, y0, h, mx * 16, stem_bot_q4, mx * 16, mid_y_q4, 20, arrow_col, swap_bytes);
-            }
-            if (go_l) {
-                const int lx = cx0 + 6;
-                draw_capsule_band(band_px, scene.width, y0, h, mx * 16, mid_y_q4, (lx + 3) * 16, (my - 3) * 16, 18, arrow_col, swap_bytes);
-                draw_triangle_band(band_px, scene.width, y0, h,
-                                   lx, my - 4, lx + 6, my - 6, lx + 4, my,
-                                   arrow_col, swap_bytes);
-            }
-            if (go_r) {
-                const int rx = cx0 + cell_w - 6;
-                draw_capsule_band(band_px, scene.width, y0, h, mx * 16, mid_y_q4, (rx - 3) * 16, (my - 3) * 16, 18, arrow_col, swap_bytes);
-                draw_triangle_band(band_px, scene.width, y0, h,
-                                   rx, my - 4, rx - 6, my - 6, rx - 4, my,
-                                   arrow_col, swap_bytes);
-            }
-            if (go_u) {
-                draw_capsule_band(band_px, scene.width, y0, h, mx * 16, mid_y_q4, (mx - 6) * 16, (my - 4) * 16, 18, arrow_col, swap_bytes);
-                draw_capsule_band(band_px, scene.width, y0, h, (mx - 6) * 16, (my - 4) * 16, (mx - 6) * 16, (my + 5) * 16, 18, arrow_col, swap_bytes);
-                draw_triangle_band(band_px, scene.width, y0, h,
-                                   mx - 6, my + 7, mx - 9, my + 2, mx - 3, my + 2,
-                                   arrow_col, swap_bytes);
-            }
+            const uint16_t col = rec ? th.on_accent : th.hud_text;
+            const auto head = [&](int tx, int ty, int dx, int dy) noexcept { // tip + direction, 6 px long
+                draw_triangle_band(c.px, c.w, c.y0, c.h, tx * 16, ty * 16,
+                                   (tx - dx * 6 - dy * 5) * 16, (ty - dy * 6 + dx * 5) * 16,
+                                   (tx - dx * 6 + dy * 5) * 16, (ty - dy * 6 - dx * 5) * 16, col, c.swap);
+            };
+            const bool go_l = (e & LANE_DIR_LEFT) != 0u;
+            const bool go_r = (e & LANE_DIR_RIGHT) != 0u;
+            const bool go_u = (e & LANE_DIR_UTURN) != 0u;
+            const bool go_s = (e & LANE_DIR_STRAIGHT) != 0u || (!go_l && !go_r && !go_u);
+            // Side arrows leave from a stem that moves away from them, so both stay inside narrow cells
+            const int reach = (cell_w / 2 - 4 < 14) ? cell_w / 2 - 4 : 14;
+            const int sx = mx + ((go_l || go_u) && !go_r ? 4 : 0) - (go_r && !go_l && !go_u ? 4 : 0);
+            const int bend = go_s ? my + 4 : my - 3;
+            line(sx, top + cell_h - 6, sx, go_s ? top + 10 : bend, col);
+            if (go_s) head(sx, top + 4, 0, -1);
+            if (go_l) { line(sx, bend, mx - reach + 5, bend, col); head(mx - reach, bend, -1, 0); }
+            if (go_r) { line(sx, bend, mx + reach - 5, bend, col); head(mx + reach, bend, 1, 0); }
+            if (go_u) { line(sx, bend, sx - 10, bend, col); line(sx - 10, bend, sx - 10, my + 5, col); head(sx - 10, my + 11, 0, 1); }
         }
-
-        // Hard yellow divider between forbidden inner lane and allowed motorcycle lane
-        if ((li.flags & LANE_FLAG_DIVIDER) != 0u && i + 1 < count) {
-            const bool next_forbid = (li.lanes[i + 1] & LANE_FORBID_MOTO) != 0u;
-            if (forbid != next_forbid) {
-                fill_rect_band(band_px, scene.width, y0, h, cx0 + cell_w, cell_y - 1, gap, cell_h + 2, div_col, swap_bytes);
-            }
+        // Hard divider between the lanes motorcycles may use and the ones they may not
+        if ((li.flags & LANE_FLAG_DIVIDER) != 0u && i + 1 < count &&
+            forbid != ((li.lanes[i + 1] & LANE_FORBID_MOTO) != 0u)) {
+            c.rect(x + cell_w, top - 2, gap, cell_h + 4, th.hud_warn);
         }
     }
 }
 
-void draw_speed_limit_sign(const FrameScene& scene, int y0, int h,
-                           int cx, int cy, uint16_t* band_px, bool swap_bytes) noexcept {
-    if (!scene.has_traffic_sign || scene.traffic_sign.speed_limit_kmh == 0u) return;
-    if (y0 + h <= cy - 20 || y0 >= cy + 20) return;
-
-    const bool overspeed = is_traffic_overspeed(scene.traffic_sign, scene.pose.speed_cmps);
-    const bool flash_red = overspeed && scene.blink_phase;
-    const uint16_t red = rgb565(228, 28, 36);
-    const uint16_t inner_bg = flash_red ? red : rgb565(255, 255, 255);
-    const uint16_t text_col = flash_red ? rgb565(255, 255, 255) : rgb565(12, 14, 18);
-
-    // Vector circle via zero-length capsule (0 KB icon Flash)
-    draw_capsule_band(band_px, scene.width, y0, h, cx * 16, cy * 16, cx * 16, cy * 16,
-                      19 * 16, red, swap_bytes);
-    draw_capsule_band(band_px, scene.width, y0, h, cx * 16, cy * 16, cx * 16, cy * 16,
-                      14 * 16, inner_bg, swap_bytes);
-
+void draw_speed_limit(const Canvas& c, const FrameScene& s, int cx, int cy) noexcept {
+    const uint8_t limit = s.traffic_sign.speed_limit_kmh;
+    if (!s.has_traffic_sign || limit == 0u || !c.hits(cy - 24, 48)) return;
+    const uint16_t red = rgb565(214, 24, 32);
+    const bool flash = is_traffic_overspeed(s.traffic_sign, s.pose.speed_cmps) && s.blink_phase;
+    c.disc(cx * 16, cy * 16, 22 * 16, kWhite);
+    c.disc(cx * 16, cy * 16, 20 * 16, red);
+    if (!flash) c.disc(cx * 16, cy * 16, 15 * 16, kWhite);
     char buf[8];
-    std::snprintf(buf, sizeof(buf), "%u", static_cast<unsigned>(scene.traffic_sign.speed_limit_kmh));
-    const FontFace& f = (scene.traffic_sign.speed_limit_kmh >= 100u) ? kFontVn16 : kFontVn22;
-    const int tw = measure_text_px(f, buf, std::strlen(buf));
-    const int dy = (scene.traffic_sign.speed_limit_kmh >= 100u) ? 6 : 8;
-    draw_text_band(band_px, scene.width, y0, h, cx - tw / 2, cy + dy,
-                   f, buf, std::strlen(buf), text_col, swap_bytes);
+    std::snprintf(buf, sizeof(buf), "%u", static_cast<unsigned>(limit));
+    const FontFace& f = (limit >= 100u) ? kFontVn16 : kFontVn22;
+    c.text_center(cx, cy + f.pixel_size * 36 / 100, f, buf, flash ? kWhite : rgb565(12, 12, 12));
 }
 
-void draw_sign_alert_cards(const FrameScene& scene, int y0, int h, int start_y,
-                           uint16_t* band_px, bool swap_bytes) noexcept {
-    if (!scene.has_traffic_sign || scene.traffic_sign.alert_count == 0u) return;
-    const ThemeColors& th = get_theme(scene.theme);
+struct Alert {
+    uint8_t sign;
+    uint16_t dist_m;
+};
 
-    struct ActiveAlert {
-        uint8_t sign_type;
-        uint16_t dist_m;
-    };
-    ActiveAlert active[3] = {};
-    int n_active = 0;
-    const uint8_t cnt = (scene.traffic_sign.alert_count <= 3u) ? scene.traffic_sign.alert_count : 3u;
-    for (uint8_t i = 0u; i < cnt; ++i) {
-        uint16_t dm = 0u;
-        if (eval_traffic_alert_dist(scene.traffic_sign.alerts[i], scene.pose.s_cur_dm, dm)) {
-            active[n_active++] = ActiveAlert{scene.traffic_sign.alerts[i].sign_type, dm};
-        }
+// Alerts still ahead, nearest first
+int active_alerts(const FrameScene& s, Alert (&out)[3]) noexcept {
+    int n = 0;
+    for (uint8_t i = 0u; s.has_traffic_sign && i < s.traffic_sign.alert_count && i < 3u; ++i) {
+        uint16_t dist = 0u;
+        if (!eval_traffic_alert_dist(s.traffic_sign.alerts[i], s.pose.s_cur_dm, dist)) continue;
+        int k = n++;
+        for (; k > 0 && out[k - 1].dist_m > dist; --k) out[k] = out[k - 1];
+        out[k] = Alert{s.traffic_sign.alerts[i].sign_type, dist};
     }
-    if (n_active == 0) return;
-
-    // Sort closest first (at most 3 elements)
-    for (int i = 0; i < n_active; ++i) {
-        for (int j = i + 1; j < n_active; ++j) {
-            if (active[j].dist_m < active[i].dist_m) {
-                const ActiveAlert tmp = active[i];
-                active[i] = active[j];
-                active[j] = tmp;
-            }
-        }
-    }
-
-    const int max_cards = (n_active < 2) ? n_active : 2;
-    const int card_w = 78;
-    const int card_h = 28;
-    const int card_x = 5;
-
-    for (int k = 0; k < max_cards; ++k) {
-        const int cy = start_y + k * (card_h + 4);
-        if (y0 + h <= cy || y0 >= cy + card_h) continue;
-        const uint8_t st = active[k].sign_type;
-        const bool is_red = (st == SIGN_CAM_RED_LIGHT || st == SIGN_CAM_SPEED || st == SIGN_NO_MOTO_AHEAD);
-        const uint16_t bd = is_red ? th.hud_danger : th.hud_warn;
-
-        fill_rect_band(band_px, scene.width, y0, h, card_x, cy, card_w, card_h, th.hud_bg, swap_bytes);
-        fill_rect_band(band_px, scene.width, y0, h, card_x, cy, card_w, 1, bd, swap_bytes);
-        fill_rect_band(band_px, scene.width, y0, h, card_x, cy + card_h - 1, card_w, 1, bd, swap_bytes);
-        fill_rect_band(band_px, scene.width, y0, h, card_x, cy, 1, card_h, bd, swap_bytes);
-        fill_rect_band(band_px, scene.width, y0, h, card_x + card_w - 1, cy, 1, card_h, bd, swap_bytes);
-
-        draw_sign_icon_24_band(band_px, scene.width, y0, h, card_x + 3, cy + 2, st, swap_bytes);
-
-        char dbuf[12];
-        std::snprintf(dbuf, sizeof(dbuf), "%um", static_cast<unsigned>(active[k].dist_m));
-        draw_text_band(band_px, scene.width, y0, h, card_x + 30, cy + 20,
-                       kFontVn16, dbuf, std::strlen(dbuf), th.hud_text, swap_bytes, card_x + card_w - 3);
-    }
+    return n;
 }
 
-bool draw_status_warning_strip(const FrameScene& scene, int y0, int h, int wy,
-                               uint16_t* band_px, bool swap_bytes) noexcept {
-    const ThemeColors& th = get_theme(scene.theme);
-    const char* warn_text = nullptr;
-    uint16_t warn_bg = th.hud_warn;
-    if (scene.pose.off_route) {
-        warn_text = "LỆCH TUYẾN – TÍNH LẠI";
-        warn_bg = th.hud_danger;
-    } else if (scene.pose.gps_lost) {
-        warn_text = "MẤT ĐỊNH VỊ GPS";
-        warn_bg = th.hud_danger;
-    } else if (scene.pose.is_stale) {
-        warn_text = "TÍN HIỆU GPS CŨ";
-        warn_bg = th.hud_warn;
-    }
-    if (!warn_text) return false;
+void draw_alert(const Canvas& c, const ThemeColors& th, const Alert& a, int x, int y, bool big, bool centered) noexcept {
+    const int h = big ? 38 : 30;
+    if (!c.hits(y, h)) return;
+    const bool severe = a.sign == SIGN_CAM_RED_LIGHT || a.sign == SIGN_CAM_SPEED || a.sign == SIGN_NO_MOTO_AHEAD;
+    const FontFace& f = big ? kFontVn22 : kFontVn16;
+    const Distance d = format_distance(a.dist_m);
+    char dist[16];
+    std::snprintf(dist, sizeof(dist), "%s %s", d.num, d.unit);
+    const int w = 34 + width_of(f, dist) + 8;
+    if (centered) x -= w / 2;
+    c.round_rect(x, y, w, h, 9, severe ? th.hud_danger : th.hud_warn);
+    c.round_rect(x + 2, y + 2, w - 4, h - 4, 7, th.hud_bg);
+    draw_sign_icon_24_band(c.px, c.w, c.y0, c.h, x + 6, y + (h - 24) / 2, a.sign, c.swap);
+    c.text(x + 34, y + h / 2 + f.pixel_size * 36 / 100, f, dist, th.hud_text);
+}
 
-    const int wh = 22;
-    fill_rect_band(band_px, scene.width, y0, h, 6, wy, scene.width - 12, wh, warn_bg, swap_bytes);
-    const int tw = measure_text_px(kFontVn16, warn_text, std::strlen(warn_text));
-    draw_text_band(band_px, scene.width, y0, h, (scene.width - tw) / 2, wy + 17,
-                   kFontVn16, warn_text, std::strlen(warn_text), rgb565(255, 255, 255), swap_bytes, scene.width - 10);
-    return true;
+// Returns the height it used, 0 when all is well
+int draw_status(const Canvas& c, const FrameScene& s, const ThemeColors& th, int y) noexcept {
+    const char* msg = s.pose.off_route ? "Lệch đường, đang tìm lại"
+                    : s.pose.gps_lost  ? "Mất tín hiệu GPS"
+                    : s.pose.is_stale  ? "Tín hiệu GPS yếu"
+                                       : nullptr;
+    if (!msg) return 0;
+    const bool severe = s.pose.off_route || s.pose.gps_lost;
+    c.round_rect(c.l + 6, y, c.r - c.l - 12, 28, 8, severe ? th.hud_danger : th.hud_warn);
+    c.text_center(c.w / 2, y + 20, kFontVn16, msg, severe ? kWhite : kInk);
+    return 32;
+}
+
+// Full-screen message while parked or waiting
+void draw_message(const Canvas& c, const FrameScene& s, const ThemeColors& th,
+                  const char* title, const char* hint) noexcept {
+    const int cx = c.w / 2;
+    const int oy = (s.height - kDefaultH) / 2;
+    if (s.clock_min < 1440u) {
+        char clock[8];
+        format_clock(s.clock_min, clock);
+        draw_maneuver(c, cx, oy + 64, 40, MAN_ARRIVE, 0u, th.hud_accent, th.bg);
+        c.text_center(cx, oy + 160, kFontSerif72, clock, th.hud_text);
+    } else {
+        draw_maneuver(c, cx, oy + 112, 84, MAN_ARRIVE, 0u, th.hud_accent, th.bg);
+    }
+    c.text_center(cx, oy + 214, kFontSerif28, title, th.hud_text);
+    c.text_center(cx, oy + 244, kFontVn16, hint, th.hud_subtext);
+}
+
+void draw_arrived(const Canvas& c, const FrameScene& s, const ThemeColors& th) noexcept {
+    draw_maneuver(c, c.w / 2, c.t + 100, 96, MAN_ARRIVE, 0u, th.hud_accent, th.bg);
+    c.text_center(c.w / 2, c.t + 196, kFontSerif28, "Đã đến nơi", th.hud_text);
+    if (s.has_maneuver) draw_street(c, s.maneuver, c.t + 228, th.hud_subtext, true);
+}
+
+void draw_big_arrow(const Canvas& c, const FrameScene& s, const ThemeColors& th) noexcept {
+    const ManeuverMsg& m = s.maneuver;
+    const int cx = c.w / 2;
+    const bool lanes = s.has_lane_info && s.lane_info.count > 0u;
+    draw_maneuver(c, cx, c.t + (lanes ? 66 : 92), lanes ? 92 : 116, m.type, m.exit_or_mod, th.hud_accent, th.bg);
+
+    const Distance d = format_distance(s.pose.dist_to_turn_m);
+    const int num_w = width_of(kFontHud72, d.num);
+    const int x = cx - (num_w + 7 + width_of(kFontVn22, d.unit)) / 2;
+    const int base = c.t + (lanes ? 176 : 218);
+    c.text(x, base, kFontHud72, d.num, th.hud_text);
+    c.text(x + num_w + 7, base, kFontVn22, d.unit, th.hud_text);
+
+    // A camera ahead matters more than the street name
+    Alert alerts[3];
+    if (active_alerts(s, alerts) > 0) draw_alert(c, th, alerts[0], cx, base + 14, true, true);
+    else draw_street(c, m, base + 34, th.hud_subtext, true);
+
+    if (lanes) draw_lane_bar(c, s, th, s.map_y1 - kLaneBarH);
+    draw_speed_limit(c, s, c.l + 30, c.t + 34);
+    draw_status(c, s, th, c.t + 4);
+}
+
+void draw_map_overlays(const Canvas& c, const FrameScene& s, const ThemeColors& th) noexcept {
+    draw_turn_card(c, s, th);
+    int y = s.map_y0;
+    if (s.has_lane_info && s.lane_info.count > 0u) {
+        draw_lane_bar(c, s, th, y);
+        y += kLaneBarH;
+    }
+    y += 6;
+    y += draw_status(c, s, th, y);
+
+    // Only when the rider changed the view: what is different from normal
+    char view[24] = "";
+    if (s.is_panned) std::snprintf(view, sizeof(view), "Đã dời bản đồ");
+    else if (s.zoom_mode != 0u) std::snprintf(view, sizeof(view), "%u m%s", static_cast<unsigned>(s.pose.view_width_m), s.north_up ? ", Bắc" : "");
+    else if (s.north_up) std::snprintf(view, sizeof(view), "Bắc ở trên");
+    if (view[0] != '\0') {
+        const int w = width_of(kFontVn16, view) + 18;
+        c.round_rect(c.r - w - 6, y, w, 26, 8, th.hud_border);
+        c.round_rect(c.r - w - 5, y + 1, w - 2, 24, 7, th.hud_bg);
+        c.text(c.r - w + 3, y + 19, kFontVn16, view, th.hud_text);
+    }
+
+    Alert alerts[3];
+    const int n = active_alerts(s, alerts);
+    if (n > 0) draw_alert(c, th, alerts[0], c.l + 4, y, true, false);
+    if (n > 1) draw_alert(c, th, alerts[1], c.l + 4, y + 42, false, false);
+    draw_speed_limit(c, s, c.l + 30, s.map_y1 - 30);
 }
 
 } // namespace
@@ -397,136 +477,27 @@ bool draw_status_warning_strip(const FrameScene& scene, int y0, int h, int wy,
 void render_hud_band(const FrameScene& scene, int y0, int h,
                      uint16_t* band_px, bool swap_bytes) noexcept {
     const ThemeColors& th = get_theme(scene.theme);
+    const int pad = round_pad_x(scene.width);
+    const Canvas c{band_px, scene.width, y0, h, swap_bytes, pad, scene.width - pad, round_pad_y(scene.width)};
 
-    if (scene.screen_mode == 0u) {
-        // Idle / Clock screen
-        char clock_buf[16] = "--:--";
-        if (scene.has_trip && scene.trip.now_min < 1440u) {
-            std::snprintf(clock_buf, sizeof(clock_buf), "%02u:%02u",
-                          static_cast<unsigned>(scene.trip.now_min / 60u),
-                          static_cast<unsigned>(scene.trip.now_min % 60u));
-        }
-        const int cw = measure_text_px(kFontHud44, clock_buf, std::strlen(clock_buf));
-        draw_text_band(band_px, scene.width, y0, h, (scene.width - cw) / 2, scene.height / 2 - 8,
-                       kFontHud44, clock_buf, std::strlen(clock_buf), th.hud_text, swap_bytes);
-
-        const char* sub = scene.pose.valid ? "Sẵn sàng dẫn đường" : "MotoNav v2.1 – Chờ iPhone";
-        const int sw = measure_text_px(kFontVn16, sub, std::strlen(sub));
-        draw_text_band(band_px, scene.width, y0, h, (scene.width - sw) / 2, scene.height / 2 + 28,
-                       kFontVn16, sub, std::strlen(sub), th.hud_subtext, swap_bytes);
-        return;
-    }
-
-    if (scene.screen_mode == 2u || scene.screen_mode == 3u) {
-        // Big Arrow (2) or Arrived (3)
-        const uint8_t mtype = (scene.screen_mode == 3u)
-            ? static_cast<uint8_t>(MAN_ARRIVE)
-            : (scene.has_maneuver ? scene.maneuver.type : static_cast<uint8_t>(MAN_STRAIGHT));
-        draw_maneuver_icon(band_px, scene.width, y0, h,
-                           scene.width / 2, 74, 72, mtype,
-                           scene.has_maneuver ? scene.maneuver.exit_or_mod : 0u,
-                           th.hud_accent, th.bg, swap_bytes);
-
-        char dist_buf[24];
-        if (scene.screen_mode == 3u) {
-            std::snprintf(dist_buf, sizeof(dist_buf), "ĐÃ ĐẾN NƠI");
-            const int tw = measure_text_px(kFontVn22, dist_buf, std::strlen(dist_buf));
-            draw_text_band(band_px, scene.width, y0, h, (scene.width - tw) / 2, 166,
-                           kFontVn22, dist_buf, std::strlen(dist_buf), th.hud_accent, swap_bytes);
-        } else {
-            format_dist_text(scene.pose.dist_to_turn_m, dist_buf, sizeof(dist_buf));
-            const int dw = measure_text_px(kFontHud44, dist_buf, std::strlen(dist_buf));
-            draw_text_band(band_px, scene.width, y0, h, (scene.width - dw) / 2, 172,
-                           kFontHud44, dist_buf, std::strlen(dist_buf), th.hud_text, swap_bytes);
-        }
-
-        if (scene.has_maneuver && scene.maneuver.name_len > 0u) {
-            draw_text_band(band_px, scene.width, y0, h, 12, 192,
-                           kFontVn22, scene.maneuver.street, scene.maneuver.name_len,
-                           th.hud_subtext, swap_bytes, scene.width - 12);
-        }
-        draw_status_warning_strip(scene, y0, h, 2, band_px, swap_bytes);
-        if (scene.has_lane_info && scene.lane_info.count > 0u) {
-            draw_lane_bar(scene, y0, h, scene.height - 32 - 36, band_px, swap_bytes);
-        }
-        draw_speed_limit_sign(scene, y0, h, 26, scene.height - 32 - 60, band_px, swap_bytes);
-        draw_bottom_trip_bar(scene, y0, h, band_px, swap_bytes);
-        return;
-    }
-
-    // Screen mode 1: Map + top maneuver card + bottom trip bar
-    const int top_h = scene.map_y0;
-    if (y0 < top_h) {
-        fill_rect_band(band_px, scene.width, y0, h, 0, 0, scene.width, top_h, th.hud_bg, swap_bytes);
-        fill_rect_band(band_px, scene.width, y0, h, 0, top_h - 1, scene.width, 1, th.hud_border, swap_bytes);
-
-        if (scene.has_maneuver) {
-            draw_maneuver_icon(band_px, scene.width, y0, h, 24, 24, 34,
-                               scene.maneuver.type, scene.maneuver.exit_or_mod,
-                               th.hud_accent, th.hud_bg, swap_bytes);
-
-            char dist_buf[20];
-            format_dist_text(scene.pose.dist_to_turn_m, dist_buf, sizeof(dist_buf));
-            draw_text_band(band_px, scene.width, y0, h, 50, 41,
-                           kFontHud44, dist_buf, std::strlen(dist_buf), th.hud_text, swap_bytes, scene.width - 6);
-
-            if (scene.maneuver.name_len > 0u) {
-                const int w22 = measure_text_px(kFontVn22, scene.maneuver.street, scene.maneuver.name_len);
-                const FontFace& street_font = (w22 <= scene.width - 16) ? kFontVn22 : kFontVn16;
-                const int base_y = (w22 <= scene.width - 16) ? 67 : 66;
-                draw_text_band(band_px, scene.width, y0, h, 8, base_y,
-                               street_font, scene.maneuver.street, scene.maneuver.name_len,
-                               th.hud_subtext, swap_bytes, scene.width - 8);
-            }
-        } else {
-            const char* title = "MotoNav v2.1";
-            draw_text_band(band_px, scene.width, y0, h, 12, 42,
-                           kFontVn22, title, std::strlen(title), th.hud_text, swap_bytes);
-        }
-    }
-
-    const bool show_lanes = scene.has_lane_info && scene.lane_info.count > 0u;
-    if (show_lanes) {
-        draw_lane_bar(scene, y0, h, scene.map_y0, band_px, swap_bytes);
-    }
-    const int overlay_y = scene.map_y0 + (show_lanes ? 36 : 0);
-
-    // Status warning strip inside top of map area when off-route or GPS lost/stale
-    const bool has_warn = draw_status_warning_strip(scene, y0, h, overlay_y + 2, band_px, swap_bytes);
-
-    // Top-right compact scale & mode pill on map (shows active zoom + North-Up / Pan state)
-    if (scene.pose.valid) {
-        char pill[32];
-        const char* z_prefix = (scene.zoom_mode == 0u) ? "A " : "";
-        const char* n_suffix = scene.north_up ? " BẮC" : "";
-        const char* p_suffix = scene.is_panned ? " PAN" : "";
-        std::snprintf(pill, sizeof(pill), "%s%um%s%s",
-                      z_prefix, static_cast<unsigned>(scene.pose.view_width_m), n_suffix, p_suffix);
-        const int pw = measure_text_px(kFontVn16, pill, std::strlen(pill)) + 10;
-        const int px0 = scene.width - pw - 5;
-        const int py0 = has_warn ? (overlay_y + 27) : (overlay_y + 4);
-        const int ph = 20;
-        fill_rect_band(band_px, scene.width, y0, h, px0, py0, pw, ph, th.hud_bg, swap_bytes);
-        fill_rect_band(band_px, scene.width, y0, h, px0, py0, pw, 1, th.hud_border, swap_bytes);
-        fill_rect_band(band_px, scene.width, y0, h, px0, py0 + ph - 1, pw, 1, th.hud_border, swap_bytes);
-        fill_rect_band(band_px, scene.width, y0, h, px0, py0, 1, ph, th.hud_border, swap_bytes);
-        fill_rect_band(band_px, scene.width, y0, h, px0 + pw - 1, py0, 1, ph, th.hud_border, swap_bytes);
-        const uint16_t pcol = scene.is_panned ? th.hud_warn : (scene.north_up ? th.hud_accent : th.hud_subtext);
-        draw_text_band(band_px, scene.width, y0, h, px0 + 5, py0 + 15,
-                       kFontVn16, pill, std::strlen(pill), pcol, swap_bytes, scene.width - 6);
+    if (scene.signal_lost) {
+        draw_message(c, scene, th, "Mất tín hiệu", "Kiểm tra iPhone và GPS");
+    } else if (!scene.has_trip && !scene.pose.valid) {
+        draw_message(c, scene, th, "MotoNav", "Mở app trên iPhone để kết nối");
+    } else if (scene.screen_mode == 3u) {
+        draw_arrived(c, scene, th);
+        draw_trip_bar(c, scene, th);
+    } else if (scene.screen_mode == 0u || (scene.screen_mode == 2u && !scene.has_maneuver)) {
+        draw_message(c, scene, th, "Hôm nay đi đâu?", "Chọn điểm đến trên iPhone");
+    } else if (!scene.pose.valid) {
+        draw_message(c, scene, th, "Đang chờ GPS", "Ra chỗ thoáng để bắt sóng");
+    } else if (scene.screen_mode == 2u) {
+        draw_big_arrow(c, scene, th);
+        draw_trip_bar(c, scene, th);
     } else {
-        const char* wait_gps = "Đã kết nối – Chờ GPS...";
-        const int ww = measure_text_px(kFontVn16, wait_gps, std::strlen(wait_gps));
-        draw_text_band(band_px, scene.width, y0, h, (scene.width - ww) / 2, scene.map_y0 + 96,
-                       kFontVn16, wait_gps, std::strlen(wait_gps), th.hud_subtext, swap_bytes);
+        draw_map_overlays(c, scene, th);
+        draw_trip_bar(c, scene, th);
     }
-
-    // Left-side traffic sign alert cards (max 2) + bottom-left vector speed limit circle
-    const int alert_y0 = has_warn ? (overlay_y + 27) : (overlay_y + 4);
-    draw_sign_alert_cards(scene, y0, h, alert_y0, band_px, swap_bytes);
-    draw_speed_limit_sign(scene, y0, h, 24, scene.map_y1 - 24, band_px, swap_bytes);
-
-    draw_bottom_trip_bar(scene, y0, h, band_px, swap_bytes);
 }
 
 } // namespace motonav
