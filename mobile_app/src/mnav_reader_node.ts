@@ -16,6 +16,7 @@ interface MnavIndexEntry {
 }
 
 export class MnavNodeReader {
+  readonly version: number;
   readonly datasetVer: number;
   readonly tileCount: number;
   private rawFile: Buffer;
@@ -26,10 +27,11 @@ export class MnavNodeReader {
     if (this.rawFile.length < 24) throw new Error('File too small for .mnav');
     const magic = this.rawFile.subarray(0, 4).toString('ascii');
     const ver = this.rawFile.readUInt32LE(4);
+    this.version = ver;
     this.datasetVer = this.rawFile.readUInt32LE(8);
     this.tileCount = this.rawFile.readUInt32LE(12);
     const indexOff = this.rawFile.readUInt32LE(16);
-    if (magic !== 'MNAV' || ver !== 1) {
+    if (magic !== 'MNAV' || (ver !== 1 && ver !== 2)) {
       throw new Error(`Invalid .mnav header: ${magic} v${ver}`);
     }
     for (let i = 0; i < this.tileCount; i++) {
@@ -52,7 +54,7 @@ export class MnavNodeReader {
       const e = this.entries[mid];
       if (e.tx === tx && e.ty === ty) {
         const slice = this.rawFile.subarray(e.offset, e.offset + e.compLen);
-        const decomp = zlib.zstdDecompressSync(slice);
+        const decomp = this.version === 1 ? zlib.zstdDecompressSync(slice) : zlib.inflateRawSync(slice);
         if (decomp.length !== e.rawLen) {
           throw new Error(`Corrupt tile (${tx},${ty}) len ${decomp.length} != ${e.rawLen}`);
         }

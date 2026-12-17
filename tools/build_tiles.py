@@ -56,7 +56,9 @@ from protocol_v2 import (
 )
 
 MNAV_MAGIC = b"MNAV"
-MNAV_VERSION = 1
+MNAV_VERSION_ZSTD = 1
+MNAV_VERSION_DEFLATE = 2
+MNAV_VERSION = MNAV_VERSION_DEFLATE
 MNSG_MAGIC = b"MNSG"
 MNSG_VERSION = 1
 
@@ -75,6 +77,16 @@ def zstd_decompress(data: bytes) -> bytes:
     if _zstd_pkg is not None:
         return _zstd_pkg.ZstdDecompressor().decompress(data)
     return zlib.decompress(data)
+
+
+def deflate_raw_compress(data: bytes) -> bytes:
+    # RFC 1951 raw DEFLATE (wbits=-15), matching Apple Compression framework COMPRESSION_ZLIB
+    c = zlib.compressobj(level=6, method=zlib.DEFLATED, wbits=-15)
+    return c.compress(data) + c.flush()
+
+
+def deflate_raw_decompress(data: bytes) -> bytes:
+    return zlib.decompress(data, wbits=-15)
 
 
 # --- Minimal Pure-Python Protobuf / OSM PBF Parser ---
@@ -462,7 +474,7 @@ def write_mnav(out_path: Path, tiles: dict[tuple[int, int], bytes], dataset_ver:
 
     for tx, ty in sorted_keys:
         raw = tiles[(tx, ty)]
-        comp = zstd_compress(raw)
+        comp = deflate_raw_compress(raw)
         off = data_off + len(data_buf)
         data_buf.extend(comp)
         index_buf.extend(struct.pack("<iiIHH", tx, ty, off, len(comp), len(raw)))
@@ -495,8 +507,9 @@ class MnavReader:
         self._fp = open(path, "rb")
         self._mm = mmap.mmap(self._fp.fileno(), 0, access=mmap.ACCESS_READ)
         magic, ver, self.dataset_ver, self.tile_count, self.index_off, self.data_off = struct.unpack_from("<4sIIIII", self._mm, 0)
-        if magic != MNAV_MAGIC or ver != MNAV_VERSION:
+        if magic != MNAV_MAGIC or ver not in (MNAV_VERSION_ZSTD, MNAV_VERSION_DEFLATE):
             raise ValueError("Invalid .mnav header")
+        self.version = ver
         self._keys: list[tuple[int, int]] = []
         self._entries: list[tuple[int, int, int]] = []
         for i in range(self.tile_count):
@@ -508,7 +521,8 @@ class MnavReader:
         idx = bisect.bisect_left(self._keys, (tx, ty))
         if idx < self.tile_count and self._keys[idx] == (tx, ty):
             off, clen, rlen = self._entries[idx]
-            raw = zstd_decompress(self._mm[off:off + clen])
+            blob = self._mm[off:off + clen]
+            raw = zstd_decompress(blob) if self.version == MNAV_VERSION_ZSTD else deflate_raw_decompress(blob)
             if len(raw) != rlen:
                 raise ValueError("Corrupt .mnav tile length")
             return raw

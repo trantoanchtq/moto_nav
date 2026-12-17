@@ -21,7 +21,7 @@ private final class MnavMappedReader {
     guard data.count >= 24 else { throw NSError(domain: "Mnav", code: 1) }
     let magic = String(data: data.subdata(in: 0..<4), encoding: .ascii)
     let ver = data.readUInt32LE(at: 4)
-    guard magic == "MNAV", ver == 1 else { throw NSError(domain: "Mnav", code: 2) }
+    guard magic == "MNAV", ver == 2 else { throw NSError(domain: "Mnav", code: 2) }
     self.mappedData = data
     self.tileCount = Int(data.readUInt32LE(at: 12))
     self.indexOffset = Int(data.readUInt32LE(at: 16))
@@ -49,7 +49,7 @@ private final class MnavMappedReader {
           return compression_decode_buffer(
             scratch, 4096,
             base.advanced(by: off), compLen,
-            nil, COMPRESSION_ZSTD
+            nil, COMPRESSION_ZLIB
           )
         }
         guard outSize == rawLen else { return nil }
