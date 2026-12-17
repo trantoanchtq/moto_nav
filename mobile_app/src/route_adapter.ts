@@ -260,6 +260,15 @@ export function toRouteGeometry(routeId: number, norm: NormalizedRoute): RouteGe
   return new RouteGeometry(routeId, ptsU, cosLat, maneuvers);
 }
 
+function safeDecode(s: string): string {
+  const plain = s.replace(/\+/g, ' ');
+  try {
+    return decodeURIComponent(plain);
+  } catch {
+    return plain;
+  }
+}
+
 /**
  * Extract true destination pin from Google Maps URLs (Section 4.1):
  * Priority 1: `!3d<lat>!4d<lng>` (actual pinned place coordinate, never viewport)
@@ -268,7 +277,26 @@ export function toRouteGeometry(routeId: number, norm: NormalizedRoute): RouteGe
  * Last resort: `@<lat>,<lng>` viewport center -> marked viewport_only + needsUserConfirm = true
  */
 export function parseGoogleMapsUrl(rawUrl: string): ParsedGoogleMapsLink {
-  const url = (rawUrl || '').trim();
+  const text = (rawUrl || '').trim();
+  // The Google Maps share sheet copies "Place name\nhttps://..." so keep only the link
+  const url = /https?:\/\/\S+/i.exec(text)?.[0] ?? text;
+
+  // Bare "21.0285, 105.8542" typed or copied from Google Maps
+  const bare = /^\(?(-?\d{1,2}\.\d+)\s*[,;\s]\s*(-?\d{1,3}\.\d+)\)?$/.exec(text);
+  if (bare && Math.abs(parseFloat(bare[1])) <= 85 && Math.abs(parseFloat(bare[2])) <= 180) {
+    return {
+      kind: 'query_coords',
+      lat: parseFloat(bare[1]),
+      lon: parseFloat(bare[2]),
+      addressQuery: null,
+      needsUserConfirm: false,
+      resolvedUrl: text,
+    };
+  }
+
+  const placeM = /\/maps\/place\/([^/@?]+)/.exec(url);
+  const placeName = placeM ? safeDecode(placeM[1]) : null;
+
   // Priority 1: !3d<lat>!4d<lng>
   const pinMatches = Array.from(url.matchAll(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/g));
   if (pinMatches.length > 0) {
@@ -277,7 +305,7 @@ export function parseGoogleMapsUrl(rawUrl: string): ParsedGoogleMapsLink {
       kind: 'exact_pin',
       lat: parseFloat(last[1]),
       lon: parseFloat(last[2]),
-      addressQuery: null,
+      addressQuery: placeName,
       needsUserConfirm: false,
       resolvedUrl: url,
     };
@@ -297,13 +325,10 @@ export function parseGoogleMapsUrl(rawUrl: string): ParsedGoogleMapsLink {
   }
 
   // Extract place name or address query if present
-  let addressQuery: string | null = null;
-  const placeM = /\/maps\/place\/([^/@?]+)/.exec(url);
-  if (placeM) {
-    addressQuery = decodeURIComponent(placeM[1].replace(/\+/g, ' '));
-  } else {
+  let addressQuery = placeName;
+  if (!addressQuery) {
     const qText = /[?&](?:q|destination)=([^&]+)/.exec(url);
-    if (qText) addressQuery = decodeURIComponent(qText[1].replace(/\+/g, ' '));
+    if (qText) addressQuery = safeDecode(qText[1]);
   }
   if (addressQuery) {
     return {
@@ -340,8 +365,8 @@ export function parseGoogleMapsUrl(rawUrl: string): ParsedGoogleMapsLink {
 }
 
 export async function resolveGoogleMapsLink(rawUrl: string): Promise<ParsedGoogleMapsLink> {
-  const trimmed = rawUrl.trim();
-  const parsed = parseGoogleMapsUrl(trimmed);
+  const parsed = parseGoogleMapsUrl(rawUrl);
+  const trimmed = parsed.resolvedUrl;
   if (parsed.kind === 'exact_pin' || parsed.kind === 'query_coords') return parsed;
   if (/^https?:\/\/(maps\.app\.goo\.gl|goo\.gl\/maps)/i.test(trimmed)) {
     const resp = await fetch(trimmed, { redirect: 'follow' });

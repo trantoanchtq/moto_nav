@@ -215,6 +215,11 @@ export class MotoNavSession {
   }
 
   sendRouteChunk(msg: RouteChunkMsg, nowMs = Date.now()): number {
+    // A newer route replaces the old one: never let a late retry put the old route back on screen
+    this.hiQueue = this.hiQueue.filter((item) => item.msgType !== MSG_ROUTE_CHUNK);
+    for (const [k, p] of Array.from(this.pending.entries())) {
+      if (p.msgType === MSG_ROUTE_CHUNK) this.pending.delete(k);
+    }
     return this.enqueueMessage(MSG_ROUTE_CHUNK, encodeRouteChunk(msg), null, nowMs);
   }
 
@@ -277,7 +282,9 @@ export class MotoNavSession {
         if (m.msgType === MSG_HELLO) {
           this.helloSentAtMs = ts;
         }
-        if (m.msgType === MSG_ROUTE_CHUNK || m.msgType === MSG_TILE) {
+        const superseded =
+          m.msgType === MSG_ROUTE_CHUNK && this.hiQueue.some((item) => item.msgType === MSG_ROUTE_CHUNK);
+        if ((m.msgType === MSG_ROUTE_CHUNK && !superseded) || m.msgType === MSG_TILE) {
           const k = `${m.msgType}:${m.seq}`;
           this.pending.set(k, {
             key: k,

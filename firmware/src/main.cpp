@@ -31,11 +31,16 @@ static SemaphoreHandle_t g_dma_done_sem = nullptr;
 static NimBLECharacteristic* g_tx_char = nullptr;
 static std::atomic<bool> g_ble_connected{false};
 static std::atomic<bool> g_ble_evt_connected{false};
+static std::atomic<bool> g_ble_evt_subscribed{false};
 static std::atomic<bool> g_ble_evt_disconnected{false};
 static std::atomic<uint16_t> g_ble_peer_mtu{23u};
 static bool g_usb_mirror_active = false;
 static bool g_ble_slow_adv_applied = false;
 static uint32_t g_adv_start_ms = 0u;
+static uint32_t g_frame_idx = 0u;
+static uint32_t g_last_stat_ms = 0u;
+static int64_t g_last_render_us = 0;
+static int64_t g_boot_bench_us = 0;
 static uint8_t g_last_brightness = 255u;
 
 struct DebouncedButton {
@@ -146,6 +151,9 @@ class MotoServerCallbacks : public NimBLEServerCallbacks {
         g_ble_connected.store(false);
         g_ble_evt_disconnected.store(true);
     }
+    void onMTUChange(uint16_t MTU, ble_gap_conn_desc*) override {
+        g_ble_peer_mtu.store(MTU);
+    }
 };
 
 class MotoTxCallbacks : public NimBLECharacteristicCallbacks {
@@ -155,7 +163,7 @@ class MotoTxCallbacks : public NimBLECharacteristicCallbacks {
             if (srv && desc) {
                 g_ble_peer_mtu.store(srv->getPeerMTU(desc->conn_handle));
             }
-            g_ble_evt_connected.store(true);
+            g_ble_evt_subscribed.store(true);
         }
     }
 };
@@ -182,6 +190,10 @@ static void init_display_driver() {
         );
     }
 
+#ifdef MOTO_NO_LCD_BENCH
+    Serial.println("[LCD] MOTO_NO_LCD_BENCH active: keeping 30.7 KiB DMA buffers, skipping SPI/GPIO pins");
+    return;
+#else
     spi_bus_config_t buscfg = {};
     buscfg.sclk_io_num = PIN_LCD_SCK;
     buscfg.mosi_io_num = PIN_LCD_MOSI;
@@ -228,6 +240,7 @@ static void init_display_driver() {
     } else {
         g_panel = nullptr;
     }
+#endif
 }
 
 static void init_ble() {
@@ -292,9 +305,29 @@ static void run_boot_benchmark() {
         buf_idx ^= 1;
     }
     const int64_t dt_us = esp_timer_get_time() - t0;
+    g_boot_bench_us = dt_us;
     Serial.printf("[BENCH] %s %dx%d render_all_bands=%lld us | free_int=%u min_free=%u largest_blk=%u\n",
                   MOTO_HW_NAME, MOTO_SCREEN_W, MOTO_SCREEN_H,
                   static_cast<long long>(dt_us),
+                  static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
+                  static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)),
+                  static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
+}
+
+static void print_stat_line() {
+    uint8_t tiles_used = 0u;
+    for (size_t i = 0u; i < kTileSlots; ++i) {
+        if (g_engine.state().tiles[i].valid) ++tiles_used;
+    }
+    Serial.printf("[STAT] ble=%d mtu=%u rx_ok=%u rx_err=%u drop=%u tiles=%u/9 boot_us=%lld render_us=%lld free_int=%u min_free=%u largest=%u\n",
+                  g_ble_connected.load() ? 1 : 0,
+                  static_cast<unsigned>(g_ble_peer_mtu.load()),
+                  static_cast<unsigned>(g_engine.rx_msgs_ok()),
+                  static_cast<unsigned>(g_engine.rx_msgs_err()),
+                  static_cast<unsigned>(g_engine.rx_dropped_bytes()),
+                  static_cast<unsigned>(tiles_used),
+                  static_cast<long long>(g_boot_bench_us),
+                  static_cast<long long>(g_last_render_us),
                   static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
                   static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)),
                   static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
@@ -306,9 +339,11 @@ void setup() {
     if (PIN_BTN_ZOOM_IN >= 0) pinMode(PIN_BTN_ZOOM_IN, INPUT_PULLUP);
     if (PIN_BTN_ZOOM_OUT >= 0) pinMode(PIN_BTN_ZOOM_OUT, INPUT_PULLUP);
     pinMode(PIN_ACC_SENSE, INPUT);
+#ifndef MOTO_NO_LCD_BENCH
     ledcSetup(0, 5000, 8);
     ledcAttachPin(PIN_LCD_BL, 0);
     ledcWrite(0, 204); // ~80% backlight PWM
+#endif
 
     const uint32_t epoch = esp_random();
     g_engine.init(MOTO_HW_KIND, MOTO_SCREEN_W, MOTO_SCREEN_H, MOTO_CAPS_MASK, epoch);
@@ -342,6 +377,9 @@ void loop() {
         g_engine.reset_link();
         g_engine.queue_status();
     }
+    if (g_ble_evt_subscribed.exchange(false)) {
+        g_engine.queue_status();
+    }
 
     // After 30s disconnected, step BLE advertising down from 20ms to 152.5..211.25ms
     if (!g_ble_connected.load() && !g_ble_slow_adv_applied && (now_ms - g_adv_start_ms >= 30000u)) {
@@ -353,10 +391,13 @@ void loop() {
         g_ble_slow_adv_applied = true;
     }
 
-    // Check host USB command 'M' to toggle live USB CDC preview mirror streaming
+    // Host USB CDC commands: '1'=mirror on, '0'=mirror off, 'M'=toggle, 'B'=stat/bench print
     while (Serial.available() > 0) {
         const int ch = Serial.read();
-        if (ch == 'M' || ch == 'm') g_usb_mirror_active = !g_usb_mirror_active;
+        if (ch == '1') g_usb_mirror_active = true;
+        else if (ch == '0') g_usb_mirror_active = false;
+        else if (ch == 'M' || ch == 'm') g_usb_mirror_active = !g_usb_mirror_active;
+        else if (ch == 'B' || ch == 'b') print_stat_line();
     }
 
     // 1. Drain SPSC RX ring into MapState & push queued STATUS/ACK notifications when subscribed
@@ -366,13 +407,15 @@ void loop() {
         size_t max_chunk = (mtu > 23u) ? static_cast<size_t>(mtu - 3u) : 20u;
         if (max_chunk > 240u) max_chunk = 240u;
         uint8_t tx[240];
-        const size_t n = g_engine.pop_tx_bytes(tx, max_chunk);
-        if (n > 0u) {
+        for (int bursts = 0; bursts < 4; ++bursts) {
+            const size_t n = g_engine.pop_tx_bytes(tx, max_chunk);
+            if (n == 0u) break;
             g_tx_char->setValue(tx, n);
             g_tx_char->notify();
         }
     }
 
+#ifndef MOTO_NO_LCD_BENCH
     // Apply brightness updates from phone VIEW_CFG
     const uint8_t req_br = g_engine.state().view_cfg.brightness;
     const uint8_t clamped_br = (req_br <= 100u && req_br > 0u) ? static_cast<uint8_t>((req_br * 255u) / 100u) : 204u;
@@ -380,16 +423,22 @@ void loop() {
         ledcWrite(0, clamped_br);
         g_last_brightness = clamped_br;
     }
+#endif
 
     // 2. Project scene once per frame & overlap CPU band N+1 with SPI DMA band N
     g_engine.tick_and_prepare(now_ms);
+    ++g_frame_idx;
+    const bool emit_mirror = g_usb_mirror_active && ((g_frame_idx % 6u) == 0u);
+    int64_t cpu_render_us = 0;
     int buf_idx = 0;
     for (int y = 0; y < MOTO_SCREEN_H; y += MOTO_BAND_H) {
         const int bh = (y + MOTO_BAND_H <= MOTO_SCREEN_H) ? MOTO_BAND_H : (MOTO_SCREEN_H - y);
         uint16_t* px = g_band_buf[buf_idx];
         if (!px) break;
 
+        const int64_t t_r0 = esp_timer_get_time();
         g_engine.render_band(y, bh, px, true);
+        cpu_render_us += (esp_timer_get_time() - t_r0);
 
         if (g_panel && g_dma_done_sem) {
             if (xSemaphoreTake(g_dma_done_sem, pdMS_TO_TICKS(250)) == pdTRUE) {
@@ -400,7 +449,7 @@ void loop() {
         }
 
 #ifdef USB_PREVIEW_MIRROR
-        if (g_usb_mirror_active) {
+        if (emit_mirror) {
             uint8_t hdr[8] = {
                 0xAAu, 0x55u,
                 static_cast<uint8_t>(y & 0xFF), static_cast<uint8_t>((y >> 8) & 0xFF),
@@ -413,10 +462,16 @@ void loop() {
 #endif
         buf_idx ^= 1;
     }
+    g_last_render_us = cpu_render_us;
     if (g_panel && g_dma_done_sem) {
         if (xSemaphoreTake(g_dma_done_sem, pdMS_TO_TICKS(250)) == pdTRUE) {
             xSemaphoreGive(g_dma_done_sem);
         }
+    }
+
+    if (!g_usb_mirror_active && (now_ms - g_last_stat_ms >= 2000u)) {
+        g_last_stat_ms = now_ms;
+        print_stat_line();
     }
 
     const uint32_t elapsed = millis() - frame_start_ms;

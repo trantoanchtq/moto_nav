@@ -127,7 +127,7 @@ void MotoNavEngine::on_message(const ParsedMessage& msg) noexcept {
             ManeuverMsg m{};
             if (decode_maneuver(msg.body, msg.body_len, m)) {
                 state_.maneuver = m;
-                state_.has_maneuver = true;
+                state_.has_maneuver = (m.type != MAN_NONE); // phone sends MAN_NONE when the ride is ended
                 state_.maneuver_rx_ms = current_ms_;
                 ++rx_msgs_ok_;
             } else {

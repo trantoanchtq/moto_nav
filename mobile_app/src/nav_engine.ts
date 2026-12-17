@@ -180,6 +180,35 @@ export class RouteGeometry {
     return null;
   }
 
+  /**
+   * Index range [start, end) of the route slice to send to the display around sCurM.
+   * ROUTE_CHUNK stores points as i16 offsets from the first one, so a slice must also
+   * stay within ~15 km of its start or encodeRouteChunk throws.
+   */
+  routeWindow(sCurM: number, maxPts = 700): [number, number] {
+    const n = this.ptsU.length;
+    const target = Math.max(0.0, sCurM - 50.0);
+    let start = 0;
+    while (start < n - 2 && this.sM[start + 1] <= target) start++;
+    const [x0, y0] = this.ptsU[start];
+    let end = start + 1;
+    while (
+      end < n &&
+      end - start < maxPts &&
+      Math.abs(this.ptsU[end][0] - x0) <= 32000 &&
+      Math.abs(this.ptsU[end][1] - y0) <= 32000
+    ) {
+      end++;
+    }
+    return [start, end];
+  }
+
+  /** True once the rider is past the middle of a sent window that does not reach the destination. */
+  isWindowStale([start, end]: [number, number], sCurM: number): boolean {
+    if (end >= this.ptsU.length) return false;
+    return sCurM > (this.sM[start] + this.sM[end - 1]) / 2;
+  }
+
   /** Returns deduplicated [tx, ty] tiles inside corridor [sCurM - backM, sCurM + aheadM]. */
   tilesAlongCorridor(sCurM: number, aheadM = 600.0, backM = 150.0): Array<[number, number]> {
     const sStart = Math.max(0.0, sCurM - backM);
@@ -233,7 +262,7 @@ export class HeadingSnapStateMachine {
     this.route = route;
   }
 
-  setRoute(route: RouteGeometry): void {
+  setRoute(route: RouteGeometry | null): void {
     this.route = route;
     this.snapped = false;
     this.sPrevM = 0.0;

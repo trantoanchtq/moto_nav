@@ -290,6 +290,18 @@ export class TrafficSignTracker {
     }
   }
 
+  /** Drops one alert (undo of a mistaken 1-tap pin). */
+  removeAlert(signType: number, x: number, y: number): void {
+    const k = `${TrafficSignTracker.bucketCoord(x)},${TrafficSignTracker.bucketCoord(y)}`;
+    const arr = this.alertBuckets.get(k);
+    if (!arr) return;
+    const at = arr.findIndex((i) => {
+      const a = this.alerts[i];
+      return a.signType === signType && a.x === x && a.y === y;
+    });
+    if (at >= 0) arr.splice(at, 1);
+  }
+
   evaluate(
     xU: number,
     yU: number,
@@ -422,6 +434,14 @@ export class UserPinStore {
     };
     this.laneDrafts.push(entry);
     return entry;
+  }
+
+  restoreSignPins(pins: UserSignPin[]): void {
+    this.signPins = [...pins];
+  }
+
+  removeLastSignPin(): UserSignPin | undefined {
+    return this.signPins.pop();
   }
 
   getSignPins(): UserSignPin[] {

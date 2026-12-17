@@ -722,6 +722,18 @@ void test_audit_regressions() {
     eng.process_rx(100u);
     CHECK(eng.state().trip.screen_mode == 2u);
 
+    // 7. Phone ends the ride by sending MAN_NONE -> turn card must clear, not keep the last arrow
+    for (const uint8_t type : {static_cast<uint8_t>(MAN_RIGHT), static_cast<uint8_t>(MAN_NONE)}) {
+        ManeuverMsg man{};
+        man.type = type;
+        uint8_t mb[64], mf[96];
+        const size_t mbl = encode_maneuver(man, mb, sizeof(mb));
+        const size_t mfl = encode_frames(static_cast<uint8_t>(MsgType::MANEUVER), 3u, mb, mbl, mf, sizeof(mf));
+        CHECK(mfl > 0u && eng.ingest_rx_bytes(mf, mfl) == mfl);
+        eng.process_rx(100u);
+        CHECK(eng.state().has_maneuver == (type == MAN_RIGHT));
+    }
+
     LaneInfoMsg lm8{};
     lm8.count = 8u;
     lm8.dist_m = 120u;

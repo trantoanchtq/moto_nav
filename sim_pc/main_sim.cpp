@@ -315,7 +315,7 @@ public:
     bool open(const std::string& com_port) {
         if (com_port.empty()) return false;
         std::string path = "\\\\.\\" + com_port;
-        h_ = CreateFileA(path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        h_ = CreateFileA(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
         if (h_ == INVALID_HANDLE_VALUE) return false;
         DCB dcb{};
         dcb.DCBlength = sizeof(dcb);
@@ -324,20 +324,30 @@ public:
             dcb.ByteSize = 8;
             dcb.Parity = NOPARITY;
             dcb.StopBits = ONESTOPBIT;
+            dcb.fDtrControl = DTR_CONTROL_ENABLE;
+            dcb.fRtsControl = RTS_CONTROL_ENABLE;
             SetCommState(h_, &dcb);
         }
         COMMTIMEOUTS to{};
         to.ReadIntervalTimeout = MAXDWORD;
         SetCommTimeouts(h_, &to);
+        PurgeComm(h_, PURGE_RXCLEAR | PURGE_TXCLEAR);
+        const char start_cmd = '1';
+        DWORD written = 0;
+        WriteFile(h_, &start_cmd, 1, &written, nullptr);
         return true;
     }
 
     bool poll(uint16_t* fb, int w, int h) {
         if (h_ == INVALID_HANDLE_VALUE) return false;
-        uint8_t tmp[4096];
-        DWORD got = 0;
-        if (ReadFile(h_, tmp, sizeof(tmp), &got, nullptr) && got > 0) {
+        uint8_t tmp[16384];
+        for (int pass = 0; pass < 4; ++pass) {
+            DWORD got = 0;
+            if (!ReadFile(h_, tmp, sizeof(tmp), &got, nullptr) || got == 0) break;
             buf_.insert(buf_.end(), tmp, tmp + got);
+        }
+        if (buf_.size() > 524288u) {
+            buf_.erase(buf_.begin(), buf_.end() - 262144u);
         }
         bool updated = false;
         // Packet: [0xAA][0x55][u16 y0][u16 bh][u16 bw][bw*bh*2 RGB565]
@@ -370,7 +380,12 @@ public:
     }
 
     ~UsbMirrorReceiver() {
-        if (h_ != INVALID_HANDLE_VALUE) CloseHandle(h_);
+        if (h_ != INVALID_HANDLE_VALUE) {
+            const char stop_cmd = '0';
+            DWORD written = 0;
+            WriteFile(h_, &stop_cmd, 1, &written, nullptr);
+            CloseHandle(h_);
+        }
     }
 
 private:
@@ -727,7 +742,9 @@ int main(int argc, char** argv) {
 
         if (!paused) {
             if (!cfg.usb_port.empty()) {
-                usb_rx.poll(fb, kDefaultW, kDefaultH);
+                if (usb_rx.poll(fb, kDefaultW, kDefaultH)) {
+                    ++frame_count;
+                }
             } else if (!cfg.replay_path.empty()) {
                 // Fast replay paced by recorded active simulation time
                 while (replay_idx < replay_chunks.size() && replay_chunks[replay_idx].t_ms <= sim_ms) {

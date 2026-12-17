@@ -6,6 +6,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { bleInfo, destInfo, fmtDist, minutesLeft, routeProblem, stepZoom, tcpInfo } from '../src/labels.ts';
 import {
   ACK_OK,
   FRAME_HDR_SIZE,
@@ -817,12 +818,91 @@ async function testRealHanoiSimPcE2E() {
   console.log(`[PASS] Real Hanoi .mnav E2E 2.2km (tileAcks=${tileAcks}, pngs=${pngs.length})`);
 }
 
+function testRideFixes() {
+  // Routes past ~15 km used to throw in encodeRouteChunk, so the display never got the line
+  const coords = [];
+  for (let i = 0; i <= 250; i++) coords.push([21.0 + i * 0.0009, 105.8]);
+  const longRoute = toRouteGeometry(5, {
+    provider: 'goong', distanceM: 25000, durationS: 1800, coords, alleySteps: 0, roundaboutSteps: 0,
+    steps: [
+      { instruction: 'Đi thẳng', distanceM: 12000, maneuver: 'straight', roundaboutExit: 0, isAlley: false },
+      { instruction: 'Rẽ phải', distanceM: 13000, maneuver: 'turn-right', roundaboutExit: 0, isAlley: false },
+    ],
+  });
+  let win = longRoute.routeWindow(0);
+  let sends = 1;
+  for (let sCur = 0; sCur <= longRoute.totalM; sCur += 20) {
+    if (longRoute.isWindowStale(win, sCur)) {
+      win = longRoute.routeWindow(sCur);
+      sends += 1;
+    }
+    encodeRouteChunk({ routeId: 5, s0Dm: Math.round(longRoute.sM[win[0]] * 10), pts: longRoute.ptsU.slice(...win) });
+    if (longRoute.sM[win[0]] > sCur || longRoute.sM[win[1] - 1] < sCur - 1) throw new Error(`Rider left window at ${sCur}`);
+  }
+  check(win[1] === longRoute.ptsU.length && sends <= 5, `Long route must reach the end in few sends, got ${sends}`);
+
+  // A late retry must not put the previous route back on the display
+  const out = [];
+  const sess = new MotoNavSession({
+    name: 'mock', isConnected: () => true, maxWriteLen: () => 244, canSendWriteWithoutResponse: () => true,
+    write: (b) => { out.push(b); return true; },
+  });
+  const t0 = 2_000_000_000_000;
+  sess.sendRouteChunk({ routeId: 1, s0Dm: 0, pts: [[0, 0], [5, 5]] }, t0);
+  sess.sendRouteChunk({ routeId: 2, s0Dm: 0, pts: [[0, 0], [9, 9]] }, t0);
+  out.length = 0;
+  sess.poll(t0 + 600);
+  const dec = new FrameStreamDecoder();
+  const resent = out.flatMap((b) => dec.feed(b)).filter((m) => m.type === MSG_ROUTE_CHUNK).map((m) => decodeRouteChunk(m.body).routeId);
+  check(resent.join() === '2', `Only the newest route may be retried, got ${resent.join()}`);
+
+  // Ending a ride: no route on the machine, and the 1-point "clear" chunk is encodable
+  const machine = new HeadingSnapStateMachine(longRoute);
+  machine.setRoute(null);
+  check(machine.route === null && encodeRouteChunk({ routeId: 3, s0Dm: 0, pts: [[0, 0]] }).length === 16, 'Route clear failed');
+
+  // Text copied from the Google Maps share sheet, bare coordinates, broken escapes
+  const shared = parseGoogleMapsUrl('Văn Miếu\nhttps://www.google.com/maps/place/V%C4%83n+Mi%E1%BA%BFu/data=!3d21.02!4d105.83');
+  check(shared.kind === 'exact_pin' && shared.addressQuery === 'Văn Miếu', 'Share-sheet text must be understood');
+  check(parseGoogleMapsUrl('21.0285, 105.8542').lat === 21.0285, 'Bare coordinates must be understood');
+  check(parseGoogleMapsUrl('105.8542, 21.0285').kind === 'unknown', 'Swapped coordinates must be refused');
+  check(parseGoogleMapsUrl('https://www.google.com/maps/place/%E0%A4%A/').kind === 'address_only', 'Bad escape must not throw');
+
+  // Undo of a mistaken pin stops its alert
+  const tracker = new TrafficSignTracker();
+  tracker.loadExtraJson({ alerts: [{ lat: 21.03, lon: 105.85, sign_type: SIGN_CAM_RED_LIGHT, value: 0, heading_deg: 0 }] });
+  const [px, py] = latLonToUnits(21.03, 105.85);
+  const alertsNear = () => tracker.evaluate(px, py - 200, 0, 8, null, null, false).alerts.length;
+  check(alertsNear() === 1, 'Pinned camera must alert');
+  tracker.removeAlert(SIGN_CAM_RED_LIGHT, px, py);
+  check(alertsNear() === 0, 'Undone pin must not alert');
+
+  // Words on screen
+  check(bleInfo('4').link !== 'on' && bleInfo('connected').link === 'on', 'Bluetooth off must not read as connected');
+  check(
+    tcpInfo('waiting(POSIXErrorCode(rawValue: 37): Operation already in progress)', 'pc').link === 'connecting' &&
+      tcpInfo('ready', 'pc').link === 'on',
+    '"already" in an error is not "ready"',
+  );
+  check(
+    [4, 96, 994, 996, 4230, 9960, 25066].map(fmtDist).join('|') === '4 m|96 m|990 m|1,0 km|4,2 km|10 km|25 km',
+    'fmtDist',
+  );
+  check(minutesLeft(480, 2000, 1000) === 4 && minutesLeft(0, 2000, 1000) === 0, 'minutesLeft');
+  check(stepZoom(0, 'in') === 2 && stepZoom(0, 'out') === 4 && stepZoom(1, 'in') === 1 && stepZoom(6, 'out') === 6, 'stepZoom');
+  check(destInfo(parseGoogleMapsUrl('https://www.google.com/maps/@21.0285,105.8542,16z')).warn === true, 'Viewport needs a warning');
+  check(destInfo(parseGoogleMapsUrl('https://www.google.com/maps/place/Ho+Tay/')).usable === false, 'Address-only is not routable');
+  check(routeProblem(new Error('Goong HTTP 403')).fix === 'api-key' && !routeProblem(new Error('NO_GPS')).fix, 'routeProblem');
+  console.log('[PASS] Ride fixes: long routes, stale retries, ending a ride, link text, pin undo, status words');
+}
+
 async function main() {
   testGoldenParity();
   testNavStateMachine();
   testRouteAdapter();
   testOfflineDataAndTransport();
   testAuditRegressions();
+  testRideFixes();
   if (!UNIT_ONLY) {
     await testLiveSimPcE2E();
     await testRealHanoiSimPcE2E();
