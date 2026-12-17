@@ -270,7 +270,7 @@ void BandRenderer::prepare_frame(const MapState& state, const DisplayPose& pose,
         return;
     }
 
-    const uint16_t cos_lat_q15 = state.has_hello ? state.hello.cos_lat0_q15 : 32189u;
+    const uint16_t cos_lat_q15 = (state.has_hello && state.hello.cos_lat0_q15 > 0u) ? state.hello.cos_lat0_q15 : 32189u;
     const uint16_t view_w_m = (pose.view_width_m >= 40u) ? pose.view_width_m : 135u;
     const int32_t scale_q16 = static_cast<int32_t>(
         (static_cast<int64_t>(screen_w) * static_cast<int64_t>(cos_lat_q15)) / static_cast<int64_t>(view_w_m)
@@ -284,15 +284,26 @@ void BandRenderer::prepare_frame(const MapState& state, const DisplayPose& pose,
     const int32_t veh_x_q4 = scene.veh_px_x * 16;
     const int32_t veh_y_q4 = scene.veh_px_y * 16;
 
-    auto project_point_q4 = [&](int64_t wx_q4, int64_t wy_q4, int16_t& out_x_q4, int16_t& out_y_q4) noexcept {
+    auto project_raw_q4 = [&](int64_t wx_q4, int64_t wy_q4, int64_t& out_x_q4, int64_t& out_y_q4) noexcept {
         const int64_t dx_q4 = wx_q4 - cam_x_q4;
         const int64_t dy_q4 = wy_q4 - cam_y_q4;
         const int64_t rx_q4 = (dx_q4 * cos_h - dy_q4 * sin_h) >> 15;
         const int64_t ry_q4 = (dx_q4 * sin_h + dy_q4 * cos_h) >> 15;
-        const int32_t sx_q4 = veh_x_q4 + static_cast<int32_t>((rx_q4 * scale_q16) >> 16);
-        const int32_t sy_q4 = veh_y_q4 - static_cast<int32_t>((ry_q4 * scale_q16) >> 16);
-        out_x_q4 = static_cast<int16_t>(clamp_i32(sx_q4, -32000, 32000));
-        out_y_q4 = static_cast<int16_t>(clamp_i32(sy_q4, -32000, 32000));
+        out_x_q4 = static_cast<int64_t>(veh_x_q4) + ((rx_q4 * scale_q16) >> 16);
+        out_y_q4 = static_cast<int64_t>(veh_y_q4) - ((ry_q4 * scale_q16) >> 16);
+    };
+
+    auto clamp_q4_to_i16 = [](int64_t v) noexcept -> int16_t {
+        if (v < -32000LL) return -32000;
+        if (v > 32000LL) return 32000;
+        return static_cast<int16_t>(v);
+    };
+
+    auto project_point_q4 = [&](int64_t wx_q4, int64_t wy_q4, int16_t& out_x_q4, int16_t& out_y_q4) noexcept {
+        int64_t sx = 0, sy = 0;
+        project_raw_q4(wx_q4, wy_q4, sx, sy);
+        out_x_q4 = clamp_q4_to_i16(sx);
+        out_y_q4 = clamp_q4_to_i16(sy);
     };
 
     auto project_point = [&](int32_t wx_units, int32_t wy_units, int16_t& out_x_q4, int16_t& out_y_q4) noexcept {
@@ -305,6 +316,14 @@ void BandRenderer::prepare_frame(const MapState& state, const DisplayPose& pose,
         scene.veh_draw_x = vx_q4 >> 4;
         scene.veh_draw_y = vy_q4 >> 4;
     }
+
+    // Reserve vertex & poly capacity for active route LAST draw (guarantees route never starves in dense tiles)
+    const bool has_route_draw = (state.route.valid && state.route.count >= 2u);
+    const uint16_t route_vert_reserve = has_route_draw
+        ? ((state.route.count < 512u) ? state.route.count : 512u)
+        : 0u;
+    const uint16_t tile_vert_limit = static_cast<uint16_t>(kMaxProjVerts - route_vert_reserve);
+    const uint16_t tile_poly_limit = has_route_draw ? static_cast<uint16_t>(kMaxDrawPolys - 1u) : static_cast<uint16_t>(kMaxDrawPolys);
 
     // 1. Project visible tile polylines and labels around camera center
     const int32_t cx_u = static_cast<int32_t>(cam_x_q4 >> 4);
@@ -335,21 +354,24 @@ void BandRenderer::prepare_frame(const MapState& state, const DisplayPose& pose,
             if (!r.ok() || n_vtx < 2u) break;
 
             const TilePolyHdr hdr = unpack_tile_poly_hdr(hdr_b);
-            const bool can_store = (scene.poly_count < kMaxDrawPolys) &&
-                                   (scene.vert_count + n_vtx <= kMaxProjVerts);
+            const bool can_store = (scene.poly_count < tile_poly_limit) &&
+                                   (scene.vert_count + n_vtx <= tile_vert_limit);
 
             const uint16_t v_start = scene.vert_count;
             int32_t cx = lx0;
             int32_t cy = ly0;
+            int16_t min_x = 32767;
+            int16_t max_x = -32768;
             int16_t min_y = 32767;
             int16_t max_y = -32768;
 
             if (can_store) {
                 VertexQ4& v0 = scene.verts[scene.vert_count++];
                 project_point(base_x + cx, base_y + cy, v0.x_q4, v0.y_q4);
+                const int16_t px0 = static_cast<int16_t>(v0.x_q4 >> 4);
                 const int16_t py0 = static_cast<int16_t>(v0.y_q4 >> 4);
-                if (py0 < min_y) min_y = py0;
-                if (py0 > max_y) max_y = py0;
+                min_x = max_x = px0;
+                min_y = max_y = py0;
             }
 
             for (uint8_t v = 1u; v < n_vtx; ++v) {
@@ -365,7 +387,10 @@ void BandRenderer::prepare_frame(const MapState& state, const DisplayPose& pose,
                 if (can_store) {
                     VertexQ4& vt = scene.verts[scene.vert_count++];
                     project_point(base_x + cx, base_y + cy, vt.x_q4, vt.y_q4);
+                    const int16_t px = static_cast<int16_t>(vt.x_q4 >> 4);
                     const int16_t py = static_cast<int16_t>(vt.y_q4 >> 4);
+                    if (px < min_x) min_x = px;
+                    if (px > max_x) max_x = px;
                     if (py < min_y) min_y = py;
                     if (py > max_y) max_y = py;
                 }
@@ -375,7 +400,8 @@ void BandRenderer::prepare_frame(const MapState& state, const DisplayPose& pose,
                 const uint8_t kind = hdr.no_moto ? static_cast<uint8_t>(PolyKind::ROAD_NO_MOTO)
                                                  : static_cast<uint8_t>(hdr.road_class & 0x03u);
                 const int pad_px = (road_half_width_q4(kind, view_w_m) >> 4) + 4;
-                if (max_y + pad_px >= scene.map_y0 && min_y - pad_px < scene.map_y1) {
+                if (max_x + pad_px >= 0 && min_x - pad_px < screen_w &&
+                    max_y + pad_px >= scene.map_y0 && min_y - pad_px < scene.map_y1) {
                     DrawPoly& dp = scene.polys[scene.poly_count++];
                     dp.first_vert = v_start;
                     dp.vert_count = n_vtx;
@@ -386,7 +412,7 @@ void BandRenderer::prepare_frame(const MapState& state, const DisplayPose& pose,
                                                     (hdr.tunnel ? 2u : 0u) |
                                                     (hdr.oneway ? 4u : 0u));
                 } else {
-                    scene.vert_count = v_start; // cull off-screen poly vertices
+                    scene.vert_count = v_start; // cull off-screen poly vertices on both X and Y
                 }
             }
         }

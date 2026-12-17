@@ -11,8 +11,10 @@ private let kTxCharUuid  = CBUUID(string: "6e5a0003-7b4e-4f2c-9d1e-56494c494e45"
 
 private final class MnavMappedReader {
   private let mappedData: Data
-  private let tileCount: Int
+  let datasetVer: UInt32
+  let tileCount: Int
   private let indexOffset: Int
+  private let lock = NSLock()
   private let scratch = UnsafeMutablePointer<UInt8>.allocate(capacity: 4096)
 
   init(path: String) throws {
@@ -22,9 +24,17 @@ private final class MnavMappedReader {
     let magic = String(data: data.subdata(in: 0..<4), encoding: .ascii)
     let ver = data.readUInt32LE(at: 4)
     guard magic == "MNAV", ver == 2 else { throw NSError(domain: "Mnav", code: 2) }
+    let rawCount = data.readUInt32LE(at: 12)
+    let rawIndexOff = data.readUInt32LE(at: 16)
+    guard rawIndexOff >= 24,
+          Int(rawIndexOff) <= data.count,
+          Int(rawCount) <= (data.count - Int(rawIndexOff)) / 16 else {
+      throw NSError(domain: "Mnav", code: 3)
+    }
     self.mappedData = data
-    self.tileCount = Int(data.readUInt32LE(at: 12))
-    self.indexOffset = Int(data.readUInt32LE(at: 16))
+    self.datasetVer = data.readUInt32LE(at: 8)
+    self.tileCount = Int(rawCount)
+    self.indexOffset = Int(rawIndexOff)
   }
 
   deinit {
@@ -32,18 +42,23 @@ private final class MnavMappedReader {
   }
 
   func getTileBase64(tx: Int32, ty: Int32) -> String? {
+    lock.lock()
+    defer { lock.unlock() }
     var lo = 0
     var hi = tileCount - 1
     while lo <= hi {
       let mid = (lo + hi) >> 1
       let entryOff = indexOffset + mid * 16
+      guard entryOff >= 0, entryOff + 16 <= mappedData.count else { return nil }
       let etx = mappedData.readInt32LE(at: entryOff)
       let ety = mappedData.readInt32LE(at: entryOff + 4)
       if etx == tx && ety == ty {
         let off = Int(mappedData.readUInt32LE(at: entryOff + 8))
         let compLen = Int(mappedData.readUInt16LE(at: entryOff + 12))
         let rawLen = Int(mappedData.readUInt16LE(at: entryOff + 14))
-        guard rawLen <= 4096, off + compLen <= mappedData.count else { return nil }
+        guard rawLen > 0, rawLen <= 4096, compLen > 0,
+              off >= 0, off <= mappedData.count,
+              compLen <= mappedData.count - off else { return nil }
         let outSize = mappedData.withUnsafeBytes { rawBuf -> Int in
           guard let base = rawBuf.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return 0 }
           return compression_decode_buffer(
@@ -88,6 +103,14 @@ private final class MotoNavBridgeDelegate: NSObject, CLLocationManagerDelegate, 
     owner?.handleLocations(locations)
   }
 
+  func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+    owner?.handleLocationAuth(manager.authorizationStatus)
+  }
+
+  func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+    owner?.handleLocationError(error)
+  }
+
   func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
     owner?.handleBleRestore(dict)
   }
@@ -104,6 +127,10 @@ private final class MotoNavBridgeDelegate: NSObject, CLLocationManagerDelegate, 
     owner?.handleBleConnect(peripheral)
   }
 
+  func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+    owner?.handleBleFailToConnect(central, peripheral: peripheral, error: error)
+  }
+
   func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
     owner?.handleBleDisconnect(central, peripheral: peripheral)
   }
@@ -116,6 +143,14 @@ private final class MotoNavBridgeDelegate: NSObject, CLLocationManagerDelegate, 
     owner?.handleDiscoverChars(peripheral, service: service)
   }
 
+  func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+    owner?.handleNotifyState(peripheral, characteristic: characteristic, error: error)
+  }
+
+  func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
+    owner?.handleModifyServices(peripheral)
+  }
+
   func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
     owner?.handleRxValue(characteristic)
   }
@@ -126,6 +161,9 @@ private final class MotoNavBridgeDelegate: NSObject, CLLocationManagerDelegate, 
 }
 
 public class MotoNavNativeModule: Module {
+  private let ioQueue = DispatchQueue(label: "vn.motonav.io")
+  private static let kLastBleUuidKey = "vn.motonav.lastBleUuid"
+
   private lazy var bridgeDelegate: MotoNavBridgeDelegate = {
     let d = MotoNavBridgeDelegate()
     d.owner = self
@@ -148,15 +186,17 @@ public class MotoNavNativeModule: Module {
   private var rxChar: CBCharacteristic?
   private var txChar: CBCharacteristic?
   private var bleAutoReconnect = false
+  private var bleSessionReady = false
   private var targetBleId: UUID? = nil
 
   private var tcpConn: NWConnection?
+  private var tcpReady = false
   private var mnavReader: MnavMappedReader?
 
   public func definition() -> ModuleDefinition {
     Name("MotoNavNative")
 
-    Events("onLocationFix", "onBleState", "onBleRxBytes", "onBleReady", "onTcpState", "onTcpRxBytes")
+    Events("onLocationFix", "onLocationAuth", "onBleState", "onBleRxBytes", "onBleReady", "onTcpState", "onTcpRxBytes")
 
     Function("startLocation") { (activityMode: String) in
       DispatchQueue.main.async {
@@ -188,13 +228,15 @@ public class MotoNavNativeModule: Module {
     }
 
     Function("connectBle") { (peripheralUuid: String?) in
-      DispatchQueue.main.async {
+      self.ioQueue.async {
         self.bleAutoReconnect = true
-        self.targetBleId = peripheralUuid.flatMap { UUID(uuidString: $0) }
+        self.bleSessionReady = false
+        let storedId = UserDefaults.standard.string(forKey: MotoNavNativeModule.kLastBleUuidKey)
+        self.targetBleId = (peripheralUuid ?? storedId).flatMap { UUID(uuidString: $0) }
         if self.central == nil {
           self.central = CBCentralManager(
             delegate: self.bridgeDelegate,
-            queue: .main,
+            queue: self.ioQueue,
             options: [CBCentralManagerOptionRestoreIdentifierKey: "vn.motonav.ble.central"]
           )
         } else {
@@ -204,55 +246,98 @@ public class MotoNavNativeModule: Module {
     }
 
     Function("disconnectBle") {
-      DispatchQueue.main.async {
+      self.ioQueue.async {
         self.bleAutoReconnect = false
+        self.bleSessionReady = false
+        self.central?.stopScan()
         if let p = self.targetPeripheral {
           self.central?.cancelPeripheralConnection(p)
         }
+        self.rxChar = nil
+        self.txChar = nil
+        self.sendEvent("onBleState", ["state": "disconnected"])
       }
     }
 
     Function("bleMaxWriteLen") { () -> Int in
-      guard let p = self.targetPeripheral else { return 20 }
-      return max(20, p.maximumWriteValueLength(for: .withoutResponse))
+      return self.ioQueue.sync {
+        guard let p = self.targetPeripheral else { return 20 }
+        return max(20, p.maximumWriteValueLength(for: .withoutResponse))
+      }
     }
 
     Function("bleCanWrite") { () -> Bool in
-      return self.targetPeripheral?.canSendWriteWithoutResponse ?? false
+      return self.ioQueue.sync {
+        guard self.bleSessionReady, let p = self.targetPeripheral, self.rxChar != nil else { return false }
+        return p.state == .connected && p.canSendWriteWithoutResponse
+      }
     }
 
     Function("bleWriteBase64") { (b64: String) -> Bool in
-      guard let p = self.targetPeripheral, let rx = self.rxChar,
-            p.state == .connected, p.canSendWriteWithoutResponse,
-            let data = Data(base64Encoded: b64) else {
-        return false
+      guard let data = Data(base64Encoded: b64) else { return false }
+      return self.ioQueue.sync {
+        guard self.bleSessionReady,
+              let p = self.targetPeripheral,
+              let rx = self.rxChar,
+              p.state == .connected,
+              p.canSendWriteWithoutResponse else {
+          return false
+        }
+        p.writeValue(data, for: rx, type: .withoutResponse)
+        return true
       }
-      p.writeValue(data, for: rx, type: .withoutResponse)
-      return true
     }
 
     Function("connectTcp") { (host: String, port: Int) in
-      self.tcpConn?.cancel()
-      let rawPort = UInt16(max(1, min(65535, port)))
-      guard let nwPort = NWEndpoint.Port(rawValue: rawPort) else { return }
-      let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
-      conn.stateUpdateHandler = { [weak self] st in
-        self?.sendEvent("onTcpState", ["state": "\(st)"])
+      self.ioQueue.async {
+        self.tcpReady = false
+        self.tcpConn?.cancel()
+        self.tcpConn = nil
+        let rawPort = UInt16(max(1, min(65535, port)))
+        guard let nwPort = NWEndpoint.Port(rawValue: rawPort) else { return }
+        let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
+        conn.stateUpdateHandler = { [weak self, weak conn] st in
+          guard let self = self, let conn = conn, self.tcpConn === conn else { return }
+          switch st {
+          case .ready:
+            self.tcpReady = true
+          case .failed, .cancelled:
+            self.tcpReady = false
+          default:
+            self.tcpReady = false
+          }
+          self.sendEvent("onTcpState", ["state": "\(st)"])
+        }
+        self.tcpConn = conn
+        self.receiveTcpLoop(conn)
+        conn.start(queue: self.ioQueue)
       }
-      self.tcpConn = conn
-      self.receiveTcpLoop(conn)
-      conn.start(queue: .main)
     }
 
     Function("disconnectTcp") {
-      self.tcpConn?.cancel()
-      self.tcpConn = nil
+      self.ioQueue.async {
+        self.tcpReady = false
+        self.tcpConn?.cancel()
+        self.tcpConn = nil
+        self.sendEvent("onTcpState", ["state": "disconnected"])
+      }
     }
 
     Function("tcpWriteBase64") { (b64: String) -> Bool in
-      guard let conn = self.tcpConn, let data = Data(base64Encoded: b64) else { return false }
-      conn.send(content: data, completion: .contentProcessed { _ in })
-      return true
+      guard let data = Data(base64Encoded: b64) else { return false }
+      return self.ioQueue.sync {
+        guard let conn = self.tcpConn, self.tcpReady else { return false }
+        conn.send(content: data, completion: .contentProcessed { [weak self, weak conn] err in
+          guard let self = self, let conn = conn, self.tcpConn === conn else { return }
+          if err != nil {
+            self.tcpReady = false
+            conn.cancel()
+            self.tcpConn = nil
+            self.sendEvent("onTcpState", ["state": "disconnected"])
+          }
+        })
+        return true
+      }
     }
 
     Function("openMnav") { (path: String) -> Bool in
@@ -265,20 +350,58 @@ public class MotoNavNativeModule: Module {
       }
     }
 
+    Function("openBundledMap") { () -> [String: Any] in
+      let bundles = [Bundle.main, Bundle(for: MotoNavNativeModule.self)]
+      var mapUrl: URL? = nil
+      for b in bundles {
+        if let u = b.url(forResource: "hanoi", withExtension: "mnav") {
+          mapUrl = u
+          break
+        }
+      }
+      guard let mUrl = mapUrl else {
+        return ["ok": false, "tileCount": 0, "datasetVer": 0]
+      }
+      do {
+        let reader = try MnavMappedReader(path: mUrl.path)
+        self.mnavReader = reader
+        var signsB64: String? = nil
+        for b in bundles {
+          if let sUrl = b.url(forResource: "hanoi_signs", withExtension: "bin"),
+             let sData = try? Data(contentsOf: sUrl) {
+            signsB64 = sData.base64EncodedString()
+            break
+          }
+        }
+        return [
+          "ok": true,
+          "tileCount": reader.tileCount,
+          "datasetVer": Int(reader.datasetVer),
+          "signsB64": signsB64 as Any,
+        ]
+      } catch {
+        self.mnavReader = nil
+        return ["ok": false, "tileCount": 0, "datasetVer": 0]
+      }
+    }
+
     Function("getMnavTileBase64") { (tx: Int, ty: Int) -> String? in
       return self.mnavReader?.getTileBase64(tx: Int32(tx), ty: Int32(ty))
     }
   }
 
   private func receiveTcpLoop(_ conn: NWConnection) {
-    conn.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] data, _, isDone, err in
+    conn.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self, weak conn] data, _, isDone, err in
+      guard let self = self, let conn = conn, self.tcpConn === conn else { return }
       if let d = data, !d.isEmpty {
-        self?.sendEvent("onTcpRxBytes", ["b64": d.base64EncodedString()])
+        self.sendEvent("onTcpRxBytes", ["b64": d.base64EncodedString()])
       }
       if err == nil && !isDone {
-        self?.receiveTcpLoop(conn)
+        self.receiveTcpLoop(conn)
       } else {
-        self?.sendEvent("onTcpState", ["state": "disconnected"])
+        self.tcpReady = false
+        self.tcpConn = nil
+        self.sendEvent("onTcpState", ["state": "disconnected"])
       }
     }
   }
@@ -307,7 +430,8 @@ public class MotoNavNativeModule: Module {
   }
 
   fileprivate func handleLocations(_ locations: [CLLocation]) {
-    guard let loc = locations.last else { return }
+    guard let loc = locations.last,
+          abs(loc.timestamp.timeIntervalSinceNow) <= 5.0 else { return }
     sendEvent("onLocationFix", [
       "tMs": Int(loc.timestamp.timeIntervalSince1970 * 1000.0),
       "lat": loc.coordinate.latitude,
@@ -320,6 +444,14 @@ public class MotoNavNativeModule: Module {
     ])
   }
 
+  fileprivate func handleLocationAuth(_ status: CLAuthorizationStatus) {
+    sendEvent("onLocationAuth", ["status": Int(status.rawValue)])
+  }
+
+  fileprivate func handleLocationError(_ error: Error) {
+    sendEvent("onLocationAuth", ["error": error.localizedDescription])
+  }
+
   fileprivate func handleBleRestore(_ dict: [String: Any]) {
     if let restored = dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral], let p = restored.first {
       targetPeripheral = p
@@ -330,7 +462,11 @@ public class MotoNavNativeModule: Module {
 
   fileprivate func handleBleState(_ c: CBCentralManager) {
     sendEvent("onBleState", ["state": "\(c.state.rawValue)"])
-    if c.state == .poweredOn && bleAutoReconnect {
+    if c.state != .poweredOn {
+      rxChar = nil
+      txChar = nil
+      bleSessionReady = false
+    } else if bleAutoReconnect {
       startOrResumeBle()
     }
   }
@@ -343,16 +479,35 @@ public class MotoNavNativeModule: Module {
   }
 
   fileprivate func handleBleConnect(_ peripheral: CBPeripheral) {
-    sendEvent("onBleState", ["state": "connected", "id": peripheral.identifier.uuidString])
+    UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: MotoNavNativeModule.kLastBleUuidKey)
+    bleSessionReady = false
+    rxChar = nil
+    txChar = nil
+    sendEvent("onBleState", ["state": "discovering", "id": peripheral.identifier.uuidString])
     peripheral.discoverServices([kServiceUuid])
+  }
+
+  fileprivate func handleBleFailToConnect(_ c: CBCentralManager, peripheral: CBPeripheral, error: Error?) {
+    rxChar = nil
+    txChar = nil
+    bleSessionReady = false
+    sendEvent("onBleState", ["state": "reconnecting", "error": error?.localizedDescription ?? ""])
+    if bleAutoReconnect {
+      ioQueue.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+        self?.startOrResumeBle()
+      }
+    }
   }
 
   fileprivate func handleBleDisconnect(_ c: CBCentralManager, peripheral: CBPeripheral) {
     rxChar = nil
     txChar = nil
-    sendEvent("onBleState", ["state": "reconnecting"])
+    bleSessionReady = false
     if bleAutoReconnect {
+      sendEvent("onBleState", ["state": "reconnecting"])
       c.connect(peripheral, options: nil)
+    } else {
+      sendEvent("onBleState", ["state": "disconnected"])
     }
   }
 
@@ -370,7 +525,26 @@ public class MotoNavNativeModule: Module {
         peripheral.setNotifyValue(true, for: ch)
       }
     }
+  }
+
+  fileprivate func handleNotifyState(_ peripheral: CBPeripheral, characteristic: CBCharacteristic, error: Error?) {
+    guard error == nil,
+          characteristic.uuid == kTxCharUuid,
+          characteristic.isNotifying,
+          rxChar != nil,
+          txChar != nil else {
+      return
+    }
+    bleSessionReady = true
+    sendEvent("onBleState", ["state": "connected", "id": peripheral.identifier.uuidString])
     sendEvent("onBleReady", ["maxWriteLen": max(20, peripheral.maximumWriteValueLength(for: .withoutResponse))])
+  }
+
+  fileprivate func handleModifyServices(_ peripheral: CBPeripheral) {
+    rxChar = nil
+    txChar = nil
+    bleSessionReady = false
+    peripheral.discoverServices([kServiceUuid])
   }
 
   fileprivate func handleRxValue(_ characteristic: CBCharacteristic) {
@@ -380,6 +554,8 @@ public class MotoNavNativeModule: Module {
   }
 
   fileprivate func handleBleReady(_ peripheral: CBPeripheral) {
-    sendEvent("onBleReady", ["maxWriteLen": max(20, peripheral.maximumWriteValueLength(for: .withoutResponse))])
+    if bleSessionReady {
+      sendEvent("onBleReady", ["maxWriteLen": max(20, peripheral.maximumWriteValueLength(for: .withoutResponse))])
+    }
   }
 }

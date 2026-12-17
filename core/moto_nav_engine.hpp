@@ -13,6 +13,7 @@ namespace motonav {
 class MotoNavEngine {
 public:
     void init(uint8_t hw_kind, uint16_t w, uint16_t h, uint16_t caps, uint32_t cache_epoch) noexcept;
+    void reset_link() noexcept;
 
     // Producer side (BLE/TCP/CAN ISR or callback): lock-free push into SPSC 8 KiB ring
     size_t ingest_rx_bytes(const uint8_t* data, size_t len) noexcept {

@@ -22,18 +22,18 @@ public:
         dropped_.store(0u, std::memory_order_relaxed);
     }
 
+    // Whole-buffer push prevents splitting a caller's frame mid-write on full ring
     size_t push(const uint8_t* data, size_t len) noexcept {
         if (!data || len == 0u) return 0u;
         const uint32_t h = head_.load(std::memory_order_relaxed);
         const uint32_t t = tail_.load(std::memory_order_acquire);
         const size_t used = static_cast<size_t>(h - t);
         const size_t avail = Cap - used;
-        const size_t n = (len <= avail) ? len : avail;
-        if (n < len) {
-            dropped_.fetch_add(static_cast<uint32_t>(len - n), std::memory_order_relaxed);
+        if (len > avail) {
+            dropped_.fetch_add(static_cast<uint32_t>(len), std::memory_order_relaxed);
+            return 0u;
         }
-        if (n == 0u) return 0u;
-
+        const size_t n = len;
         const size_t idx = static_cast<size_t>(h) & (Cap - 1u);
         const size_t first = (n <= Cap - idx) ? n : (Cap - idx);
         std::memcpy(buf_ + idx, data, first);
@@ -124,9 +124,12 @@ struct MapState {
 
     LaneInfoMsg lane_info{};
     bool has_lane_info = false;
+    uint32_t lane_rx_ms = 0u;
 
     TrafficSignMsg traffic_sign{};
     bool has_traffic_sign = false;
+    uint32_t sign_rx_ms = 0u;
+    uint32_t maneuver_rx_ms = 0u;
 
     TelemetryMsg telemetry{};
     bool has_telemetry = false;
@@ -140,6 +143,9 @@ struct MapState {
     RouteRing route{};
 
     TileSlot tiles[kTileSlots] = {};
+    int32_t last_center_tx = 0;
+    int32_t last_center_ty = 0;
+    bool has_center_tile = false;
     uint32_t lru_counter = 0u;
     uint32_t cache_epoch = 1u;
 
@@ -147,6 +153,7 @@ struct MapState {
     const TileSlot* find_tile(int32_t tx, int32_t ty) const noexcept;
     bool ingest_tile(const uint8_t* body, size_t len) noexcept;
     bool ingest_route_chunk(const uint8_t* body, size_t len) noexcept;
+    void recompute_route_s() noexcept;
 };
 
 // Returns false when alert has been passed by > 15m (s_cur > s_alert + 150dm) -> auto-hide

@@ -1,4 +1,5 @@
 #include <cassert>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -647,6 +648,100 @@ void test_band_render_and_png(const std::string& out_dir) {
     CHECK(write_rgb565_png((out_dir + "/unit_signs_sunlight.png").c_str(), fb_native, 240, 320, false));
 }
 
+void test_audit_regressions() {
+    // 1. Safe fixed-math bounds (INT32_MIN / UINT64_MAX)
+    CHECK(abs_i32(INT32_MIN) == INT32_MAX);
+    CHECK(isqrt64(UINT64_MAX) == 4294967295ULL);
+
+    // 2. HELLO validation rejects bad proto_ver or zero cos_lat0_q15
+    HelloMsg hm{};
+    const uint8_t bad_ver[] = {1, 0, 0x20, 0x7E, 1, 0, 0, 0, 1, 0, 0, 0};
+    CHECK(!decode_hello(bad_ver, sizeof(bad_ver), hm));
+    const uint8_t zero_cos[] = {2, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
+    CHECK(!decode_hello(zero_cos, sizeof(zero_cos), hm));
+
+    // 3. Atomic SpscByteRing::push (all-or-nothing)
+    SpscByteRing<16> ring;
+    uint8_t bulk10[10] = {1,2,3,4,5,6,7,8,9,10};
+    CHECK(ring.push(bulk10, 10u) == 10u);
+    CHECK(ring.push(bulk10, 10u) == 0u); // insufficient space -> must push 0 bytes cleanly
+    uint8_t pop10[10] = {};
+    CHECK(ring.pop(pop10, 10u) == 10u && pop10[9] == 10u);
+
+    // 4. FrameStreamParser::reset() recovers cleanly after partial stream
+    FrameStreamParser parser;
+    const uint8_t partial_hdr[] = {static_cast<uint8_t>(MsgType::ROUTE_CHUNK), 9u, 0x10u, 64u}; // claims 64B body
+    int seen_msgs = 0;
+    auto cb = [](const ParsedMessage&, void* ctx) { (*static_cast<int*>(ctx))++; };
+    parser.feed(partial_hdr, sizeof(partial_hdr), cb, &seen_msgs);
+    parser.reset();
+    uint8_t good_body[4], good_frame[16];
+    const ViewCfgMsg vc{0u, 1u, 90u, 0u};
+    const size_t bl = encode_view_cfg(vc, good_body, sizeof(good_body));
+    const size_t fl = encode_frames(static_cast<uint8_t>(MsgType::VIEW_CFG), 1u, good_body, bl, good_frame, sizeof(good_frame));
+    parser.feed(good_frame, fl, cb, &seen_msgs);
+    CHECK(seen_msgs == 1);
+
+    // 5. Chebyshev-farthest tile eviction prefers keeping nearby tiles over an old distant tile
+    MapState ms;
+    ms.reset(1u);
+    ms.last_center_tx = 5;
+    ms.last_center_ty = 0;
+    ms.has_center_tile = true;
+    auto make_tile = [](int32_t tx, int32_t ty, std::vector<uint8_t>& out) {
+        out.resize(32);
+        ByteWriter w(out.data(), out.size());
+        w.write_i32(tx); w.write_i32(ty); w.write_u8(1u); w.write_u8(0u);
+        w.write_u8(0x01u); w.write_u8(2u); w.write_u16(0u); w.write_u16(0u);
+        w.write_i8(20); w.write_i8(20);
+        out.resize(w.pos());
+    };
+    std::vector<uint8_t> tb;
+    make_tile(100, 0, tb); // very far tile loaded first
+    CHECK(ms.ingest_tile(tb.data(), tb.size()));
+    for (int32_t tx = 1; tx <= 8; ++tx) { // fill remaining 8 slots near center (5,0)
+        make_tile(tx, 0, tb);
+        CHECK(ms.ingest_tile(tb.data(), tb.size()));
+    }
+    make_tile(5, 1, tb); // 10th tile near (5,0) -> MUST evict distant (100,0) even if touched more recently
+    CHECK(ms.ingest_tile(tb.data(), tb.size()));
+    CHECK(ms.find_tile(100, 0) == nullptr && ms.find_tile(1, 0) != nullptr && ms.find_tile(5, 1) != nullptr);
+
+    // 6. TRIP_CLOCK sentinel 0xFF preserves hardware screen_mode + DR freezes on gps_lost + 8-lane & Mode 2 render
+    MotoNavEngine eng;
+    eng.init(HW_PC_SIM, 240, 320, CAP_NONE, 42u);
+    eng.mutable_state().hello.cos_lat0_q15 = 32768u;
+    eng.mutable_state().has_hello = true;
+    eng.cycle_screen_mode(); // 0 -> 1
+    eng.cycle_screen_mode(); // 1 -> 2
+    CHECK(eng.state().trip.screen_mode == 2u);
+    uint8_t tcb[16], tcf[32];
+    const size_t tcbl = encode_trip_clock(TripClockMsg{1200u, 5u, 610u, 85u, 0xFFu}, tcb, sizeof(tcb));
+    const size_t tcfl = encode_frames(static_cast<uint8_t>(MsgType::TRIP_CLOCK), 2u, tcb, tcbl, tcf, sizeof(tcf));
+    eng.ingest_rx_bytes(tcf, tcfl);
+    eng.process_rx(100u);
+    CHECK(eng.state().trip.screen_mode == 2u);
+
+    LaneInfoMsg lm8{};
+    lm8.count = 8u;
+    lm8.dist_m = 120u;
+    for (int i = 0; i < 8; ++i) lm8.lanes[i] = static_cast<uint8_t>(LANE_DIR_STRAIGHT | ((i < 4) ? LANE_FORBID_MOTO : LANE_RECOMMENDED));
+    eng.set_lane_info(lm8);
+    eng.mutable_state().pose = PoseMsg{100u, 1000, 1000, 50u, 0u, 800u, 0, 5u, FLAG_GPS_OK | FLAG_HAS_ROUTE};
+    eng.mutable_state().has_pose = true;
+    eng.mutable_state().pose_rx_ms = 1000u;
+    eng.tick_and_prepare(1000u);
+    const DisplayPose p_ok = eng.last_display_pose();
+    eng.tick_and_prepare(6500u); // >5s stale -> gps_lost freezes position instead of extrapolating infinitely
+    const DisplayPose p_lost = eng.last_display_pose();
+    CHECK(p_lost.gps_lost && p_lost.x_q4 == p_ok.x_q4 && p_lost.y_q4 == p_ok.y_q4);
+
+    uint16_t band[240 * 32];
+    for (int y = 0; y < 320; y += 32) {
+        eng.render_band(y, 32, band, false);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -660,6 +755,7 @@ int main(int argc, char** argv) {
     test_vietnamese_fonts();
     test_dead_reckoning_and_can();
     test_band_render_and_png(out_dir);
+    test_audit_regressions();
 
     std::printf("MotoNav C++ Unit Tests: %d checks run, %d failed\n", g_tests_run, g_tests_failed);
     return (g_tests_failed == 0) ? 0 : 1;

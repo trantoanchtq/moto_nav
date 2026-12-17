@@ -111,8 +111,8 @@ export function parseGoongDirectionsResponse(data: any): NormalizedRoute {
   const route = data?.routes?.[0];
   const leg = route?.legs?.[0];
   if (!route || !leg) throw new Error('Invalid Goong directions payload');
-  const coords = decodePolyline5(route.overview_polyline?.points || '');
   const steps: RouteStep[] = [];
+  const stepCoords: Array<[number, number]> = [];
   let alleySteps = 0;
   let roundaboutSteps = 0;
   for (const st of leg.steps || []) {
@@ -120,6 +120,15 @@ export function parseGoongDirectionsResponse(data: any): NormalizedRoute {
     const enr = enrichVietnamInstruction(instr);
     if (enr.isAlley) alleySteps += 1;
     if (enr.roundaboutExit > 0) roundaboutSteps += 1;
+    const stPoly = st.polyline?.points;
+    if (typeof stPoly === 'string' && stPoly.length > 0) {
+      for (const pt of decodePolyline5(stPoly)) {
+        const last = stepCoords[stepCoords.length - 1];
+        if (!last || Math.abs(last[0] - pt[0]) > 1e-6 || Math.abs(last[1] - pt[1]) > 1e-6) {
+          stepCoords.push(pt);
+        }
+      }
+    }
     steps.push({
       instruction: instr,
       distanceM: Number(st.distance?.value || 0),
@@ -128,6 +137,7 @@ export function parseGoongDirectionsResponse(data: any): NormalizedRoute {
       isAlley: enr.isAlley,
     });
   }
+  const coords = stepCoords.length >= 2 ? stepCoords : decodePolyline5(route.overview_polyline?.points || '');
   return {
     provider: 'goong',
     distanceM: Number(leg.distance?.value || 0),
@@ -220,15 +230,31 @@ export function toRouteGeometry(routeId: number, norm: NormalizedRoute): RouteGe
   if (norm.coords.length < 2) throw new Error('Normalized route has < 2 points');
   const cosLat = cosLat0Q15(norm.coords[0][0]) / 32768.0;
   const ptsU = norm.coords.map(([lat, lon]) => latLonToUnits(lat, lon));
+  const mPerUnit = 0.5 * cosLat;
+  let totalPtsM = 0.0;
+  for (let i = 0; i < ptsU.length - 1; i++) {
+    totalPtsM += Math.hypot(ptsU[i + 1][0] - ptsU[i][0], ptsU[i + 1][1] - ptsU[i][1]) * mPerUnit;
+  }
+
   const maneuvers: RouteManeuver[] = [];
   let sCursor = 0.0;
   for (const st of norm.steps) {
-    sCursor += st.distanceM;
+    const mType = mapStepManeuverType(st.maneuver, st.isAlley, st.roundaboutExit);
     maneuvers.push({
-      sTurnM: sCursor,
-      type: mapStepManeuverType(st.maneuver, st.isAlley, st.roundaboutExit),
+      sTurnM: Math.min(totalPtsM, sCursor),
+      type: mType,
       exitOrMod: st.roundaboutExit,
       street: st.instruction.slice(0, 64),
+    });
+    sCursor += st.distanceM;
+  }
+  const lastType = maneuvers.length > 0 ? maneuvers[maneuvers.length - 1].type : -1;
+  if (lastType !== MAN_ARRIVE) {
+    maneuvers.push({
+      sTurnM: totalPtsM,
+      type: MAN_ARRIVE,
+      exitOrMod: 0,
+      street: 'Đích đến',
     });
   }
   return new RouteGeometry(routeId, ptsU, cosLat, maneuvers);

@@ -1,0 +1,125 @@
+{
+  "schema_version": 1,
+  "note": "Lanes are ordered LEFT -> RIGHT (from inner median to curb). Template Hanoi corridors marked template_verify_on_road should be confirmed with real field survey or Android AI sign-scanner.",
+  "segments": [
+    {
+      "id": "demo_4lane_ban2",
+      "road": "Đoạn mô phỏng 4 làn (2 làn trong cấm xe máy)",
+      "start_lat": 10.78340,
+      "start_lon": 106.70500,
+      "end_lat": 10.78505,
+      "end_lon": 106.70500,
+      "heading_deg": 0,
+      "heading_tol_deg": 45,
+      "radius_m": 25,
+      "warn_ahead_m": 80,
+      "has_divider": true,
+      "source": "demo_simulation",
+      "lanes": [
+        { "dirs": ["straight"], "moto": false, "recommended": false, "brt": false, "note": "Làn 1 (ô tô)" },
+        { "dirs": ["straight"], "moto": false, "recommended": false, "brt": false, "note": "Làn 2 (ô tô)" },
+        { "dirs": ["straight"], "moto": true,  "recommended": true,  "brt": false, "note": "Làn 3 (xe máy)" },
+        { "dirs": ["straight", "right"], "moto": true, "recommended": true, "brt": false, "note": "Làn 4 (xe máy/rẽ phải)" }
+      ]
+    },
+    {
+      "id": "demo_3lane_brt",
+      "road": "Đoạn mô phỏng rẽ hẻm có làn ưu tiên/BRT",
+      "start_lat": 10.78590,
+      "start_lon": 106.70505,
+      "end_lat": 10.78590,
+      "end_lon": 106.70560,
+      "heading_deg": 90,
+      "heading_tol_deg": 45,
+      "radius_m": 25,
+      "warn_ahead_m": 60,
+      "has_divider": true,
+      "source": "demo_simulation",
+      "lanes": [
+        { "dirs": ["straight"], "moto": false, "recommended": false, "brt": true,  "note": "Làn BRT/cấm XM" },
+        { "dirs": ["straight"], "moto": true,  "recommended": false, "brt": false, "note": "Làn hỗn hợp" },
+        { "dirs": ["straight", "right"], "moto": true, "recommended": true, "brt": false, "note": "Làn ngoài" }
+      ]
+    },
+    {
+      "id": "hn_pham_van_dong_nb",
+      "road": "Đường Phạm Văn Đồng (chiều Bắc)",
+      "start_lat": 21.04680,
+      "start_lon": 105.78270,
+      "end_lat": 21.07420,
+      "end_lon": 105.78590,
+      "heading_deg": 7,
+      "heading_tol_deg": 35,
+      "radius_m": 30,
+      "warn_ahead_m": 150,
+      "has_divider": true,
+      "source": "template_verify_on_road",
+      "lanes": [
+        { "dirs": ["straight"], "moto": false, "recommended": false, "brt": false, "note": "Làn trong ô tô" },
+        { "dirs": ["straight"], "moto": false, "recommended": false, "brt": false, "note": "Làn trong ô tô" },
+        { "dirs": ["straight"], "moto": true,  "recommended": true,  "brt": false, "note": "Làn xe máy" },
+        { "dirs": ["straight", "right"], "moto": true, "recommended": true, "brt": false, "note": "Làn ngoài" }
+      ]
+    },
+    {
+      "id": "hn_vo_chi_cong_nb",
+      "road": "Đường Võ Chí Công (chiều cầu Nhật Tân)",
+      "start_lat": 21.05580,
+      "start_lon": 105.80450,
+      "end_lat": 21.08020,
+      "end_lon": 105.81240,
+      "heading_deg": 17,
+      "heading_tol_deg": 35,
+      "radius_m": 30,
+      "warn_ahead_m": 150,
+      "has_divider": true,
+      "source": "template_verify_on_road",
+      "lanes": [
+        { "dirs": ["straight"], "moto": false, "recommended": false, "brt": false },
+        { "dirs": ["straight"], "moto": false, "recommended": false, "brt": false },
+        { "dirs": ["straight"], "moto": false, "recommended": false, "brt": false },
+        { "dirs": ["straight"], "moto": true,  "recommended": true,  "brt": false },
+        { "dirs": ["straight", "right"], "moto": true, "recommended": true, "brt": false }
+      ]
+    },
+    {
+      "id": "hn_le_van_luong_brt",
+      "road": "Đường Lê Văn Lương (làn BRT trong cùng)",
+      "start_lat": 21.00290,
+      "start_lon": 105.79660,
+      "end_lat": 21.00940,
+      "end_lon": 105.80910,
+      "heading_deg": 61,
+      "heading_tol_deg": 35,
+      "radius_m": 25,
+      "warn_ahead_m": 120,
+      "has_divider": false,
+      "source": "template_verify_on_road",
+      "lanes": [
+        { "dirs": ["straight"], "moto": false, "recommended": false, "brt": true, "note": "Làn BRT cấm xe máy" },
+        { "dirs": ["straight"], "moto": true,  "recommended": true,  "brt": false },
+        { "dirs": ["straight", "right"], "moto": true, "recommended": true, "brt": false }
+      ]
+    },
+    {
+      "id": "hn_giai_phong_sb",
+      "road": "Đường Giải Phóng (mẫu 4 làn)",
+      "start_lat": 20.99680,
+      "start_lon": 105.84140,
+      "end_lat": 20.97760,
+      "end_lon": 105.84190,
+      "heading_deg": 179,
+      "heading_tol_deg": 35,
+      "radius_m": 28,
+      "warn_ahead_m": 120,
+      "has_divider": false,
+      "source": "template_verify_on_road",
+      "lanes": [
+        { "dirs": ["straight", "left"], "moto": false, "recommended": false, "brt": false },
+        { "dirs": ["straight"], "moto": false, "recommended": false, "brt": false },
+        { "dirs": ["straight"], "moto": true,  "recommended": true,  "brt": false },
+        { "dirs": ["straight", "right"], "moto": true, "recommended": false, "brt": false }
+      ]
+    }
+  ]
+}

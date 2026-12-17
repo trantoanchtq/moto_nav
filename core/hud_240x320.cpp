@@ -129,7 +129,7 @@ void draw_bottom_trip_bar(const FrameScene& scene, int y0, int h,
     std::snprintf(spd_buf, sizeof(spd_buf), "%u km/h", static_cast<unsigned>(v_kmh));
     draw_text_band(band_px, scene.width, y0, h, 8, base_y,
                    kFontVn16, spd_buf, std::strlen(spd_buf),
-                   overspeed ? th.hud_danger : th.hud_accent, swap_bytes);
+                   overspeed ? th.hud_danger : th.hud_accent, swap_bytes, 86);
 
     if (scene.has_trip) {
         char rem_buf[20];
@@ -183,7 +183,7 @@ void draw_lane_bar(const FrameScene& scene, int y0, int h, int bar_y,
     const int avail_w = scene.width - left_x - 4;
     int cell_w = (avail_w - (count - 1) * gap) / count;
     if (cell_w > 46) cell_w = 46;
-    if (cell_w < 22) cell_w = 22;
+    if (cell_w < 16) cell_w = 16;
     const int total_w = count * cell_w + (count - 1) * gap;
     const int start_x = left_x + ((avail_w - total_w) / 2);
     const int cell_h = 30;
@@ -367,6 +367,31 @@ void draw_sign_alert_cards(const FrameScene& scene, int y0, int h, int start_y,
     }
 }
 
+bool draw_status_warning_strip(const FrameScene& scene, int y0, int h, int wy,
+                               uint16_t* band_px, bool swap_bytes) noexcept {
+    const ThemeColors& th = get_theme(scene.theme);
+    const char* warn_text = nullptr;
+    uint16_t warn_bg = th.hud_warn;
+    if (scene.pose.off_route) {
+        warn_text = "LỆCH TUYẾN – TÍNH LẠI";
+        warn_bg = th.hud_danger;
+    } else if (scene.pose.gps_lost) {
+        warn_text = "MẤT ĐỊNH VỊ GPS";
+        warn_bg = th.hud_danger;
+    } else if (scene.pose.is_stale) {
+        warn_text = "TÍN HIỆU GPS CŨ";
+        warn_bg = th.hud_warn;
+    }
+    if (!warn_text) return false;
+
+    const int wh = 22;
+    fill_rect_band(band_px, scene.width, y0, h, 6, wy, scene.width - 12, wh, warn_bg, swap_bytes);
+    const int tw = measure_text_px(kFontVn16, warn_text, std::strlen(warn_text));
+    draw_text_band(band_px, scene.width, y0, h, (scene.width - tw) / 2, wy + 17,
+                   kFontVn16, warn_text, std::strlen(warn_text), rgb565(255, 255, 255), swap_bytes, scene.width - 10);
+    return true;
+}
+
 } // namespace
 
 void render_hud_band(const FrameScene& scene, int y0, int h,
@@ -411,15 +436,16 @@ void render_hud_band(const FrameScene& scene, int y0, int h,
         } else {
             format_dist_text(scene.pose.dist_to_turn_m, dist_buf, sizeof(dist_buf));
             const int dw = measure_text_px(kFontHud44, dist_buf, std::strlen(dist_buf));
-            draw_text_band(band_px, scene.width, y0, h, (scene.width - dw) / 2, 174,
+            draw_text_band(band_px, scene.width, y0, h, (scene.width - dw) / 2, 172,
                            kFontHud44, dist_buf, std::strlen(dist_buf), th.hud_text, swap_bytes);
         }
 
         if (scene.has_maneuver && scene.maneuver.name_len > 0u) {
-            draw_text_band(band_px, scene.width, y0, h, 12, 224,
+            draw_text_band(band_px, scene.width, y0, h, 12, 192,
                            kFontVn22, scene.maneuver.street, scene.maneuver.name_len,
                            th.hud_subtext, swap_bytes, scene.width - 12);
         }
+        draw_status_warning_strip(scene, y0, h, 2, band_px, swap_bytes);
         if (scene.has_lane_info && scene.lane_info.count > 0u) {
             draw_lane_bar(scene, y0, h, scene.height - 32 - 36, band_px, swap_bytes);
         }
@@ -466,26 +492,7 @@ void render_hud_band(const FrameScene& scene, int y0, int h,
     const int overlay_y = scene.map_y0 + (show_lanes ? 36 : 0);
 
     // Status warning strip inside top of map area when off-route or GPS lost/stale
-    const char* warn_text = nullptr;
-    uint16_t warn_bg = th.hud_warn;
-    if (scene.pose.off_route) {
-        warn_text = "LỆCH TUYẾN – TÍNH LẠI";
-        warn_bg = th.hud_danger;
-    } else if (scene.pose.gps_lost) {
-        warn_text = "MẤT ĐỊNH VỊ GPS";
-        warn_bg = th.hud_danger;
-    } else if (scene.pose.is_stale) {
-        warn_text = "TÍN HIỆU GPS CŨ";
-        warn_bg = th.hud_warn;
-    }
-    if (warn_text) {
-        const int wy = overlay_y + 2;
-        const int wh = 22;
-        fill_rect_band(band_px, scene.width, y0, h, 6, wy, scene.width - 12, wh, warn_bg, swap_bytes);
-        const int tw = measure_text_px(kFontVn16, warn_text, std::strlen(warn_text));
-        draw_text_band(band_px, scene.width, y0, h, (scene.width - tw) / 2, wy + 17,
-                       kFontVn16, warn_text, std::strlen(warn_text), rgb565(255, 255, 255), swap_bytes, scene.width - 10);
-    }
+    const bool has_warn = draw_status_warning_strip(scene, y0, h, overlay_y + 2, band_px, swap_bytes);
 
     // Top-right compact scale & mode pill on map (shows active zoom + North-Up / Pan state)
     if (scene.pose.valid) {
@@ -497,7 +504,7 @@ void render_hud_band(const FrameScene& scene, int y0, int h,
                       z_prefix, static_cast<unsigned>(scene.pose.view_width_m), n_suffix, p_suffix);
         const int pw = measure_text_px(kFontVn16, pill, std::strlen(pill)) + 10;
         const int px0 = scene.width - pw - 5;
-        const int py0 = warn_text ? (overlay_y + 27) : (overlay_y + 4);
+        const int py0 = has_warn ? (overlay_y + 27) : (overlay_y + 4);
         const int ph = 20;
         fill_rect_band(band_px, scene.width, y0, h, px0, py0, pw, ph, th.hud_bg, swap_bytes);
         fill_rect_band(band_px, scene.width, y0, h, px0, py0, pw, 1, th.hud_border, swap_bytes);
@@ -510,7 +517,7 @@ void render_hud_band(const FrameScene& scene, int y0, int h,
     }
 
     // Left-side traffic sign alert cards (max 2) + bottom-left vector speed limit circle
-    const int alert_y0 = warn_text ? (overlay_y + 27) : (overlay_y + 4);
+    const int alert_y0 = has_warn ? (overlay_y + 27) : (overlay_y + 4);
     draw_sign_alert_cards(scene, y0, h, alert_y0, band_px, swap_bytes);
     draw_speed_limit_sign(scene, y0, h, 24, scene.map_y1 - 24, band_px, swap_bytes);
 

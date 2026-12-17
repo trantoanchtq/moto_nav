@@ -53,12 +53,20 @@ export interface TransportLink {
   isConnected(): boolean;
   maxWriteLen(): number;
   canSendWriteWithoutResponse(): boolean;
-  write(bytes: Uint8Array): void | Promise<void>;
+  write(bytes: Uint8Array): boolean;
 }
 
-interface QueuedFrameChunk {
+const MAX_IN_FLIGHT_RELIABLE = 2;
+
+interface QueuedMessage {
   msgType: number;
-  bytes: Uint8Array;
+  seq: number;
+  rawBytes: Uint8Array;
+  offset: number;
+  body: Uint8Array;
+  tileKey: string | null;
+  retries: number;
+  enqueuedAtMs: number;
 }
 
 interface PendingReliable {
@@ -78,16 +86,32 @@ export interface SessionEvents {
   onReliableFailed?: (msgType: number, seq: number, tileKey: string | null) => void;
 }
 
+function concatChunks(chunks: Uint8Array[]): Uint8Array {
+  let total = 0;
+  for (const c of chunks) total += c.length;
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    out.set(c, off);
+    off += c.length;
+  }
+  return out;
+}
+
 export class MotoNavSession {
   private link: TransportLink;
   private events: SessionEvents;
   private rxDecoder = new FrameStreamDecoder();
   private seq = 1;
 
-  private hiQueue: QueuedFrameChunk[] = [];
-  private tileQueue: QueuedFrameChunk[] = [];
+  private hiQueue: QueuedMessage[] = [];
+  private tileQueue: QueuedMessage[] = [];
+  private activeMsg: QueuedMessage | null = null;
   private pending = new Map<string, PendingReliable>();
   private sentTiles = new Set<string>();
+  private lastHelloMsg: HelloMsg | null = null;
+  private helloSentAtMs = 0;
+  private helloRetries = 0;
 
   lastStatus: StatusMsg | null = null;
   lastTelemetry: TelemetryMsg | null = null;
@@ -107,29 +131,31 @@ export class MotoNavSession {
     return s;
   }
 
-  private effectiveFragPayload(): number {
-    const mtuPay = Math.max(16, this.link.maxWriteLen() - 4);
-    return Math.min(MAX_FRAG_PAYLOAD, mtuPay);
-  }
-
   private enqueueMessage(msgType: number, body: Uint8Array, tileKey: string | null = null, nowMs = Date.now()): number {
     const seq = this.nextSeq();
-    const fragCap = this.effectiveFragPayload();
-    const frames = splitFrames(msgType, seq, body, fragCap);
+    // Always frame at Protocol v2.1 MAX_FRAG_PAYLOAD (240B) regardless of GATT write MTU
+    const frames = splitFrames(msgType, seq, body, MAX_FRAG_PAYLOAD);
+    const rawBytes = frames.length === 1 ? frames[0] : concatChunks(frames);
 
-    // Coalesce unsent POSE chunks so ESP always receives the freshest pose
+    // Coalesce queued (not-yet-started) POSE messages so ESP always receives the freshest pose
     if (msgType === MSG_POSE) {
       this.hiQueue = this.hiQueue.filter((item) => item.msgType !== MSG_POSE);
     }
 
-    const q = msgType === MSG_TILE ? this.tileQueue : this.hiQueue;
-    for (const f of frames) q.push({ msgType, bytes: f });
+    const msg: QueuedMessage = {
+      msgType,
+      seq,
+      rawBytes,
+      offset: 0,
+      body,
+      tileKey,
+      retries: 0,
+      enqueuedAtMs: nowMs,
+    };
+    if (msgType === MSG_TILE) this.tileQueue.push(msg);
+    else this.hiQueue.push(msg);
 
-    if (msgType === MSG_ROUTE_CHUNK || msgType === MSG_TILE) {
-      const k = `${msgType}:${seq}`;
-      this.pending.set(k, { key: k, msgType, seq, body, tileKey, sentAtMs: nowMs, retries: 0 });
-    }
-    this.flush();
+    this.flush(nowMs);
     return seq;
   }
 
@@ -137,13 +163,42 @@ export class MotoNavSession {
     return this.sentTiles.has(`${tx},${ty}`);
   }
 
+  pruneSentTilesOutside(txc: number, tyc: number, radius = 1): void {
+    for (const key of Array.from(this.sentTiles)) {
+      const comma = key.indexOf(',');
+      if (comma < 0) continue;
+      const tx = parseInt(key.slice(0, comma), 10);
+      const ty = parseInt(key.slice(comma + 1), 10);
+      if (Math.max(Math.abs(tx - txc), Math.abs(ty - tyc)) > radius) {
+        this.sentTiles.delete(key);
+      }
+    }
+  }
+
   resetTileCache(): void {
     this.sentTiles.clear();
     this.tileQueue = [];
   }
 
-  sendHello(msg: HelloMsg): number {
-    return this.enqueueMessage(MSG_HELLO, encodeHello(msg));
+  resetSession(): void {
+    this.rxDecoder = new FrameStreamDecoder();
+    this.hiQueue = [];
+    this.tileQueue = [];
+    this.activeMsg = null;
+    this.pending.clear();
+    this.sentTiles.clear();
+    this.lastStatus = null;
+    this.lastTelemetry = null;
+    this.lastEpoch = null;
+    this.helloSentAtMs = 0;
+    this.helloRetries = 0;
+  }
+
+  sendHello(msg: HelloMsg, nowMs = Date.now()): number {
+    this.lastHelloMsg = msg;
+    this.helloSentAtMs = nowMs;
+    this.helloRetries = 0;
+    return this.enqueueMessage(MSG_HELLO, encodeHello(msg), null, nowMs);
   }
 
   sendManeuver(msg: ManeuverMsg): number {
@@ -181,21 +236,75 @@ export class MotoNavSession {
     return this.enqueueMessage(MSG_LANE_INFO, encodeLaneInfo(msg));
   }
 
-  flush(): number {
+  flush(nowMs?: number): number {
     if (!this.link.isConnected()) return 0;
     let sent = 0;
-    while (this.hiQueue.length > 0 || this.tileQueue.length > 0) {
+    while (
+      this.activeMsg !== null ||
+      this.hiQueue.length > 0 ||
+      (this.tileQueue.length > 0 && this.pending.size < MAX_IN_FLIGHT_RELIABLE)
+    ) {
       if (!this.link.canSendWriteWithoutResponse()) break;
-      const item = this.hiQueue.length > 0 ? this.hiQueue.shift()! : this.tileQueue.shift()!;
-      this.link.write(item.bytes);
-      this.txFramesSent += 1;
-      this.txBytesSent += item.bytes.length;
+      if (this.activeMsg === null) {
+        if (this.hiQueue.length > 0) {
+          this.activeMsg = this.hiQueue.shift()!;
+        } else if (this.tileQueue.length > 0 && this.pending.size < MAX_IN_FLIGHT_RELIABLE) {
+          this.activeMsg = this.tileQueue.shift()!;
+        } else {
+          break;
+        }
+      }
+
+      const m = this.activeMsg;
+      const maxChunk = Math.max(1, this.link.maxWriteLen());
+      const end = Math.min(m.rawBytes.length, m.offset + maxChunk);
+      const slice = m.rawBytes.subarray(m.offset, end);
+      const accepted = this.link.write(slice);
+      if (accepted === false) break;
+
+      m.offset = end;
+      this.txBytesSent += slice.length;
       sent += 1;
+
+      if (m.offset >= m.rawBytes.length) {
+        this.txFramesSent += 1;
+        const ts = nowMs !== undefined ? nowMs : (m.enqueuedAtMs < 1_000_000_000_000 ? m.enqueuedAtMs : Date.now());
+        if (m.msgType === MSG_HELLO) {
+          this.helloSentAtMs = ts;
+        }
+        if (m.msgType === MSG_ROUTE_CHUNK || m.msgType === MSG_TILE) {
+          const k = `${m.msgType}:${m.seq}`;
+          this.pending.set(k, {
+            key: k,
+            msgType: m.msgType,
+            seq: m.seq,
+            body: m.body,
+            tileKey: m.tileKey,
+            sentAtMs: ts,
+            retries: m.retries,
+          });
+        }
+        this.activeMsg = null;
+      }
     }
     return sent;
   }
 
   poll(nowMs = Date.now()): void {
+    this.flush(nowMs);
+    if (
+      this.link.isConnected() &&
+      this.lastHelloMsg !== null &&
+      this.lastStatus === null &&
+      this.helloSentAtMs > 0 &&
+      nowMs - this.helloSentAtMs >= 1000 &&
+      this.helloRetries < 5
+    ) {
+      this.helloRetries += 1;
+      this.helloSentAtMs = nowMs;
+      this.enqueueMessage(MSG_HELLO, encodeHello(this.lastHelloMsg), null, nowMs);
+    }
+
     for (const [k, item] of Array.from(this.pending.entries())) {
       if (nowMs - item.sentAtMs < 500) continue;
       if (item.retries >= 3) {
@@ -206,30 +315,34 @@ export class MotoNavSession {
       }
       this.pending.delete(k);
       const nextSeq = this.nextSeq();
-      const frames = splitFrames(item.msgType, nextSeq, item.body, this.effectiveFragPayload());
-      const q = item.msgType === MSG_TILE ? this.tileQueue : this.hiQueue;
-      for (const f of frames) q.push({ msgType: item.msgType, bytes: f });
-      const newKey = `${item.msgType}:${nextSeq}`;
-      this.pending.set(newKey, {
-        ...item,
-        key: newKey,
+      const frames = splitFrames(item.msgType, nextSeq, item.body, MAX_FRAG_PAYLOAD);
+      const rawBytes = frames.length === 1 ? frames[0] : concatChunks(frames);
+      const qMsg: QueuedMessage = {
+        msgType: item.msgType,
         seq: nextSeq,
-        sentAtMs: nowMs,
+        rawBytes,
+        offset: 0,
+        body: item.body,
+        tileKey: item.tileKey,
         retries: item.retries + 1,
-      });
+        enqueuedAtMs: nowMs,
+      };
+      if (item.msgType === MSG_TILE) this.tileQueue.push(qMsg);
+      else this.hiQueue.push(qMsg);
       this.retriesIssued += 1;
     }
-    this.flush();
+    this.flush(nowMs);
   }
 
   onRxBytes(data: Uint8Array): void {
     const msgs = this.rxDecoder.feed(data);
+    let ackCleared = false;
     for (const m of msgs) {
       if (m.status !== ACK_OK) continue;
       if (m.type === MSG_STATUS && m.body.length === 17) {
         const st = decodeStatus(m.body);
         const epochChanged = this.lastEpoch !== null && this.lastEpoch !== st.cacheEpoch;
-        if (epochChanged || this.lastEpoch === null) {
+        if (epochChanged) {
           this.sentTiles.clear();
           this.tileQueue = [];
         }
@@ -243,6 +356,7 @@ export class MotoNavSession {
         if (p) {
           if (ack.status === ACK_OK) {
             this.pending.delete(k);
+            ackCleared = true;
           } else if (p.tileKey && ack.status !== ACK_OK) {
             this.sentTiles.delete(p.tileKey);
           }
@@ -254,6 +368,7 @@ export class MotoNavSession {
         this.events.onTelemetry?.(tel);
       }
     }
+    if (ackCleared) this.flush();
   }
 
   pendingCount(): number {

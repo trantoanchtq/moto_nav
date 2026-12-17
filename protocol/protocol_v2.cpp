@@ -22,7 +22,11 @@ bool decode_hello(const uint8_t* data, size_t len, HelloMsg& out) noexcept {
     out.cos_lat0_q15 = r.read_u16();
     out.phone_monotonic_ms = r.read_u32();
     out.dataset_ver = r.read_u32();
-    return r.ok() && r.remaining() == 0u;
+    if (!r.ok() || r.remaining() != 0u) return false;
+    if (out.proto_ver != kProtoVersion || out.cos_lat0_q15 == 0u || out.cos_lat0_q15 > 32768u) {
+        return false;
+    }
+    return true;
 }
 
 size_t encode_maneuver(const ManeuverMsg& m, uint8_t* out, size_t cap) noexcept {
@@ -298,7 +302,7 @@ size_t encode_route_chunk(uint16_t route_id, uint32_t s0_dm, const PointI32* pts
 
 bool decode_route_chunk(const uint8_t* data, size_t len, uint16_t& route_id, uint32_t& s0_dm,
                         PointI32* pts_out, uint16_t max_pts, uint16_t& count_out) noexcept {
-    if (len < 16u) return false;
+    if (!data || len < 16u) return false;
     ByteReader r(data, len);
     route_id = r.read_u16();
     s0_dm = r.read_u32();
@@ -307,10 +311,14 @@ bool decode_route_chunk(const uint8_t* data, size_t len, uint16_t& route_id, uin
     const uint16_t count = r.read_u16();
     if (!r.ok() || count == 0u || count > max_pts) return false;
 
-    pts_out[0].x = x0;
-    pts_out[0].y = y0;
-    int32_t cx = x0;
-    int32_t cy = y0;
+    static constexpr int64_t kMaxWorldUnits = 60000000LL; // > Earth Mercator bounds (0.5m units)
+    int64_t cx = x0;
+    int64_t cy = y0;
+    if (cx < -kMaxWorldUnits || cx > kMaxWorldUnits || cy < -kMaxWorldUnits || cy > kMaxWorldUnits) return false;
+    if (pts_out) {
+        pts_out[0].x = x0;
+        pts_out[0].y = y0;
+    }
 
     for (uint16_t i = 1u; i < count; ++i) {
         const uint8_t first = r.read_u8();
@@ -319,17 +327,20 @@ bool decode_route_chunk(const uint8_t* data, size_t len, uint16_t& route_id, uin
             const int16_t rx = r.read_i16();
             const int16_t ry = r.read_i16();
             if (!r.ok()) return false;
-            cx = x0 + static_cast<int32_t>(rx);
-            cy = y0 + static_cast<int32_t>(ry);
+            cx = static_cast<int64_t>(x0) + static_cast<int64_t>(rx);
+            cy = static_cast<int64_t>(y0) + static_cast<int64_t>(ry);
         } else {
             const int8_t dx = static_cast<int8_t>(first);
             const int8_t dy = r.read_i8();
             if (!r.ok()) return false;
-            cx += static_cast<int32_t>(dx);
-            cy += static_cast<int32_t>(dy);
+            cx += static_cast<int64_t>(dx);
+            cy += static_cast<int64_t>(dy);
         }
-        pts_out[i].x = cx;
-        pts_out[i].y = cy;
+        if (cx < -kMaxWorldUnits || cx > kMaxWorldUnits || cy < -kMaxWorldUnits || cy > kMaxWorldUnits) return false;
+        if (pts_out) {
+            pts_out[i].x = static_cast<int32_t>(cx);
+            pts_out[i].y = static_cast<int32_t>(cy);
+        }
     }
 
     if (r.remaining() != 0u) return false;

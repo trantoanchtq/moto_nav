@@ -23,13 +23,14 @@ inline int32_t clamp_i32(int32_t v, int32_t lo, int32_t hi) noexcept {
 }
 
 inline int32_t abs_i32(int32_t v) noexcept {
+    if (v == (-2147483647 - 1)) return 2147483647;
     return (v < 0) ? -v : v;
 }
 
 inline uint32_t isqrt32(uint32_t n) noexcept {
     if (n == 0u) return 0u;
     uint32_t x = n;
-    uint32_t y = (x + 1u) >> 1;
+    uint32_t y = (x >> 1) + (x & 1u);
     while (y < x) {
         x = y;
         y = (x + n / x) >> 1;
@@ -40,7 +41,7 @@ inline uint32_t isqrt32(uint32_t n) noexcept {
 inline uint32_t isqrt64(uint64_t n) noexcept {
     if (n == 0ull) return 0u;
     uint64_t x = n;
-    uint64_t y = (x + 1ull) >> 1;
+    uint64_t y = (x >> 1) + (x & 1ull);
     while (y < x) {
         x = y;
         y = (x + n / x) >> 1;

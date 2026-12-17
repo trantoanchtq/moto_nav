@@ -17,8 +17,11 @@ void MapState::reset(uint32_t epoch) noexcept {
     view_cfg = ViewCfgMsg{};
     lane_info = LaneInfoMsg{};
     has_lane_info = false;
+    lane_rx_ms = 0u;
     traffic_sign = TrafficSignMsg{};
     has_traffic_sign = false;
+    sign_rx_ms = 0u;
+    maneuver_rx_ms = 0u;
     telemetry = TelemetryMsg{};
     has_telemetry = false;
     telemetry_rx_ms = 0u;
@@ -36,6 +39,9 @@ void MapState::reset(uint32_t epoch) noexcept {
         tiles[i].lru_tick = 0u;
         tiles[i].len = 0u;
     }
+    last_center_tx = 0;
+    last_center_ty = 0;
+    has_center_tile = false;
     lru_counter = 0u;
     cache_epoch = epoch;
 }
@@ -90,10 +96,11 @@ bool MapState::ingest_tile(const uint8_t* body, size_t len) noexcept {
     }
     if (!r.ok() || r.remaining() != 0u) return false;
 
-    // Find matching slot, empty slot, or LRU victim
+    // Find matching slot, empty slot, or evict Chebyshev-farthest tile from camera center
     size_t target = kTileSlots;
+    int32_t max_dist = -1;
     uint32_t oldest = 0xFFFFFFFFu;
-    size_t oldest_idx = 0u;
+    size_t victim_idx = 0u;
     for (size_t i = 0u; i < kTileSlots; ++i) {
         if (tiles[i].valid && tiles[i].tx == tx && tiles[i].ty == ty) {
             target = i;
@@ -102,13 +109,25 @@ bool MapState::ingest_tile(const uint8_t* body, size_t len) noexcept {
         if (!tiles[i].valid && target == kTileSlots) {
             target = i;
         }
-        if (tiles[i].valid && tiles[i].lru_tick < oldest) {
-            oldest = tiles[i].lru_tick;
-            oldest_idx = i;
+        if (tiles[i].valid) {
+            int32_t cheb = 0;
+            if (has_center_tile) {
+                const int64_t adx = static_cast<int64_t>(tiles[i].tx) - last_center_tx;
+                const int64_t ady = static_cast<int64_t>(tiles[i].ty) - last_center_ty;
+                const int64_t ux = (adx < 0) ? -adx : adx;
+                const int64_t uy = (ady < 0) ? -ady : ady;
+                const int64_t m = (ux > uy) ? ux : uy;
+                cheb = (m > 0x7FFFFFFFLL) ? 0x7FFFFFFF : static_cast<int32_t>(m);
+            }
+            if (cheb > max_dist || (cheb == max_dist && tiles[i].lru_tick < oldest)) {
+                max_dist = cheb;
+                oldest = tiles[i].lru_tick;
+                victim_idx = i;
+            }
         }
     }
     if (target == kTileSlots) {
-        target = oldest_idx;
+        target = victim_idx;
     }
 
     tiles[target].tx = tx;
@@ -120,42 +139,67 @@ bool MapState::ingest_tile(const uint8_t* body, size_t len) noexcept {
     return true;
 }
 
-bool MapState::ingest_route_chunk(const uint8_t* body, size_t len) noexcept {
-    PointI32 tmp[kRouteMaxVerts];
-    uint16_t rid = 0u;
-    uint32_t s0_dm = 0u;
-    uint16_t cnt = 0u;
-    if (!decode_route_chunk(body, len, rid, s0_dm, tmp, static_cast<uint16_t>(kRouteMaxVerts), cnt)) {
-        return false;
-    }
-
-    const uint16_t cos_q15 = has_hello ? hello.cos_lat0_q15 : 32189u;
-    route.route_id = rid;
-    route.s0_dm = s0_dm;
-    route.count = cnt;
-
-    uint32_t acc_s = s0_dm;
-    route.verts[0].x = tmp[0].x;
-    route.verts[0].y = tmp[0].y;
+void MapState::recompute_route_s() noexcept {
+    if (!route.valid || route.count == 0u) return;
+    const uint16_t cos_q15 = (has_hello && hello.cos_lat0_q15 > 0u) ? hello.cos_lat0_q15 : 32189u;
+    uint32_t acc_s = route.s0_dm;
     route.verts[0].s_dm = acc_s;
-
-    for (uint16_t i = 1u; i < cnt; ++i) {
-        const int32_t dx = tmp[i].x - tmp[i - 1].x;
-        const int32_t dy = tmp[i].y - tmp[i - 1].y;
+    for (uint16_t i = 1u; i < route.count; ++i) {
+        const int32_t dx = route.verts[i].x - route.verts[i - 1u].x;
+        const int32_t dy = route.verts[i].y - route.verts[i - 1u].y;
         const uint64_t dist2_q8 = (static_cast<uint64_t>(static_cast<int64_t>(dx) * dx +
                                                         static_cast<int64_t>(dy) * dy)) << 8;
         const uint32_t dist_q4 = isqrt64(dist2_q8);
         acc_s += mercator_units_to_ground_dm(dist_q4, cos_q15);
-        route.verts[i].x = tmp[i].x;
-        route.verts[i].y = tmp[i].y;
         route.verts[i].s_dm = acc_s;
     }
+}
+
+bool MapState::ingest_route_chunk(const uint8_t* body, size_t len) noexcept {
+    // Pass 1: validate whole ROUTE_CHUNK without mutating live route or allocating 6 KiB on stack
+    uint16_t rid = 0u;
+    uint32_t s0_dm = 0u;
+    uint16_t cnt = 0u;
+    if (!decode_route_chunk(body, len, rid, s0_dm, nullptr, static_cast<uint16_t>(kRouteMaxVerts), cnt)) {
+        return false;
+    }
+    if (len < 16u) return false;
+    ByteReader r(body, len);
+    (void)r.read_u16();
+    (void)r.read_u32();
+    const int32_t x0 = r.read_i32();
+    const int32_t y0 = r.read_i32();
+    (void)r.read_u16();
+    route.route_id = rid;
+    route.s0_dm = s0_dm;
+    route.count = cnt;
+    route.verts[0].x = x0;
+    route.verts[0].y = y0;
+    int32_t cx = x0;
+    int32_t cy = y0;
+    for (uint16_t i = 1u; i < cnt; ++i) {
+        const uint8_t first = r.read_u8();
+        if (first == 0x80u) {
+            cx = x0 + static_cast<int32_t>(r.read_i16());
+            cy = y0 + static_cast<int32_t>(r.read_i16());
+        } else {
+            cx += static_cast<int32_t>(static_cast<int8_t>(first));
+            cy += static_cast<int32_t>(r.read_i8());
+        }
+        route.verts[i].x = cx;
+        route.verts[i].y = cy;
+    }
     route.valid = (cnt > 0u);
+    recompute_route_s();
     return true;
 }
 
 bool RouteRing::sample_at_s(uint32_t s_dm, int32_t& out_x, int32_t& out_y, uint16_t& out_hdg_cdeg) const noexcept {
     if (!valid || count == 0u) return false;
+    // Reject samples outside current sliding window (+15 m grace) so DR falls back to live POSE
+    if (s_dm + 150u < verts[0].s_dm || s_dm > verts[count - 1u].s_dm + 150u) {
+        return false;
+    }
     if (count == 1u || s_dm <= verts[0].s_dm) {
         out_x = verts[0].x;
         out_y = verts[0].y;
@@ -185,12 +229,16 @@ bool RouteRing::sample_at_s(uint32_t s_dm, int32_t& out_x, int32_t& out_y, uint1
     const RouteVertex& b = verts[lo + 1u];
     const uint32_t seg_ds = (b.s_dm > a.s_dm) ? (b.s_dm - a.s_dm) : 1u;
     const uint32_t ds = s_dm - a.s_dm;
-    // Q12 t in [0..4096] with rounding
+    // Q12 t in [0..4096] with symmetric rounding for positive and negative deltas
     const int32_t t_q12 = static_cast<int32_t>((static_cast<uint64_t>(ds) * 4096ull + (seg_ds >> 1)) / seg_ds);
     const int64_t dx_sum = static_cast<int64_t>(b.x - a.x) * t_q12;
     const int64_t dy_sum = static_cast<int64_t>(b.y - a.y) * t_q12;
-    out_x = a.x + static_cast<int32_t>((dx_sum >= 0 ? (dx_sum + 2048) : (dx_sum - 2048)) >> 12);
-    out_y = a.y + static_cast<int32_t>((dy_sum >= 0 ? (dy_sum + 2048) : (dy_sum - 2048)) >> 12);
+    const int32_t dx_q0 = (dx_sum >= 0) ? static_cast<int32_t>((dx_sum + 2048) >> 12)
+                                        : -static_cast<int32_t>(((-dx_sum) + 2048) >> 12);
+    const int32_t dy_q0 = (dy_sum >= 0) ? static_cast<int32_t>((dy_sum + 2048) >> 12)
+                                        : -static_cast<int32_t>(((-dy_sum) + 2048) >> 12);
+    out_x = a.x + dx_q0;
+    out_y = a.y + dy_q0;
     out_hdg_cdeg = atan2_cdeg(b.x - a.x, b.y - a.y);
     return true;
 }

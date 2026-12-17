@@ -231,19 +231,18 @@ class LaneDatabase:
                 continue
             seg_len_m = math.hypot(vx, vy) * seg["m_per_unit"]
             t_raw = ((x_u - ax) * vx + (y_u - ay) * vy) / len2
-            t_clamp = max(0.0, min(1.0, t_raw))
-            px = ax + t_clamp * vx
-            py = ay + t_clamp * vy
-            perp_m = math.hypot(x_u - px, y_u - py) * seg["m_per_unit"]
-            if perp_m > seg["radius_m"]:
+            px = ax + t_raw * vx
+            py = ay + t_raw * vy
+            lateral_m = math.hypot(x_u - px, y_u - py) * seg["m_per_unit"]
+            if lateral_m > seg["radius_m"]:
                 continue
             if 0.0 <= t_raw <= 1.0:
-                cand = (perp_m, seg["lanes"], seg["flags"], 0)
+                cand = (lateral_m, seg["lanes"], seg["flags"], 0)
             elif t_raw < 0.0:
                 ahead_m = -t_raw * seg_len_m
                 if ahead_m > seg["warn_ahead_m"]:
                     continue
-                cand = (perp_m + ahead_m * 0.1, seg["lanes"], seg["flags"] | LANE_FLAG_UPCOMING, int(round(ahead_m)))
+                cand = (lateral_m + ahead_m * 0.1, seg["lanes"], seg["flags"] | LANE_FLAG_UPCOMING, int(round(ahead_m)))
             else:
                 continue
             if best is None or cand[0] < best[0]:
@@ -632,6 +631,7 @@ def build_scenario_fixes(scenario: str) -> tuple[RouteGeometry, RouteGeometry, l
 
 
 def send_stream_and_drain(sock: socket.socket, decoder: FrameStreamDecoder, payload: bytes, acks: list[dict]) -> None:
+    sock.settimeout(3.0)
     sock.sendall(payload)
     sock.settimeout(0.02)
     while True:
@@ -693,8 +693,11 @@ def run_phone_sim(host: str, port: int, mnav_path: Path, scenario: str, pace_s: 
         if "theme" in meta and meta["theme"] is not None:
             send_stream_and_drain(sock, decoder, frame_message(MSG_VIEW_CFG, next_seq(), encode_view_cfg(0, meta["theme"], 95, 0)), acks)
 
-        # Prefetch 3x3 tiles around vehicle
+        # Prefetch 3x3 tiles around vehicle and forget evicted tiles outside 3x3 window
         txc, tyc = tile_index_of(fix.x_u), tile_index_of(fix.y_u)
+        sent_tiles.intersection_update(
+            {(txc + dx, tyc + dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)}
+        )
         for dx in (-1, 0, 1):
             for dy in (-1, 0, 1):
                 key = (txc + dx, tyc + dy)

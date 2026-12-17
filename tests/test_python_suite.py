@@ -242,6 +242,48 @@ def test_speed_camera_tracker():
         assert seen_overspeed and seen_cam and seen_hidden_after_pass and seen_limit_zero
 
 
+def test_audit_regressions():
+    # 1. Non-dense PBF ZigZag Node ID helper check
+    for v, exp in [(0, 0), (1, -1), (2, 1), (3, -2), (1000, 500)]:
+        assert ((v >> 1) ^ -(v & 1)) == exp
+
+    # 2. extract_from_parsed must split way chains across missing nodes instead of bridging
+    nodes = {
+        1: (21.0280, 105.8540),
+        2: (21.0285, 105.8540),
+        3: (21.0380, 105.8540),
+        4: (21.0385, 105.8540),
+    }
+    raw_ways = [([1, 2, 999, 3, 4], {"highway": "primary", "name": "Test Split"})]
+    ways_xy, _, _ = build_tiles.extract_from_parsed(nodes, raw_ways, [])
+    assert len(ways_xy) == 2
+
+    # 3. clip_and_encode_tiles must cap <= 255 polylines per tile without struct.error
+    cx, cy = protocol_v2.latlon_to_units(21.03, 105.85)
+    bx0, by0 = (cx >> 9) * 512, (cy >> 9) * 512
+    dense_ways = [
+        {"pts": [(bx0 + 10, by0 + 10 + i), (bx0 + 30, by0 + 10 + i)], "class": 0, "oneway": False, "bridge": False, "tunnel": False, "no_moto": False, "name": ""}
+        for i in range(270)
+    ]
+    tiles = build_tiles.clip_and_encode_tiles(dense_ways)
+    assert len(tiles) == 1
+    dec = protocol_v2.decode_tile_body(next(iter(tiles.values())))
+    assert len(dec[2]) <= 255
+
+    # 4. LaneDatabase.match extended-line upcoming warning at 60m ahead (warn_ahead_m=100m > radius_m=25m)
+    lanes_path = ROOT / "data" / "hanoi_lanes.json"
+    db = phone_sim.LaneDatabase(lanes_path)
+    s0 = db.segments[0]
+    vx, vy = s0["bx"] - s0["ax"], s0["by"] - s0["ay"]
+    seg_len = max(1e-6, (vx * vx + vy * vy) ** 0.5)
+    # Step 60m behind segment start along -v
+    back_u = 60.0 / s0["m_per_unit"]
+    qx = int(round(s0["ax"] - back_u * (vx / seg_len)))
+    qy = int(round(s0["ay"] - back_u * (vy / seg_len)))
+    up = db.match(qx, qy, s0["heading_deg"])
+    assert up is not None and (up[1] & protocol_v2.LANE_FLAG_UPCOMING) != 0 and 50 <= up[2] <= 70
+
+
 if __name__ == "__main__":
     test_golden_packets()
     test_pbf_and_mnav_roundtrip()
@@ -249,4 +291,5 @@ if __name__ == "__main__":
     test_bench_routing_sample()
     test_hanoi_lanes_matcher()
     test_speed_camera_tracker()
+    test_audit_regressions()
     print("MotoNav Python Test Suite: ALL PASSED")

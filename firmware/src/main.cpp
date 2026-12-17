@@ -1,11 +1,13 @@
 #include <Arduino.h>
 #include <NimBLEDevice.h>
+#include <atomic>
 #include <driver/spi_master.h>
 #include <esp_heap_caps.h>
 #include <esp_idf_version.h>
 #include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_panel_vendor.h>
+#include <esp_random.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
@@ -27,10 +29,14 @@ static esp_lcd_panel_handle_t g_panel = nullptr;
 static esp_lcd_panel_io_handle_t g_panel_io = nullptr;
 static SemaphoreHandle_t g_dma_done_sem = nullptr;
 static NimBLECharacteristic* g_tx_char = nullptr;
-static volatile bool g_ble_connected = false;
-static volatile bool g_usb_mirror_active = false;
+static std::atomic<bool> g_ble_connected{false};
+static std::atomic<bool> g_ble_evt_connected{false};
+static std::atomic<bool> g_ble_evt_disconnected{false};
+static std::atomic<uint16_t> g_ble_peer_mtu{23u};
+static bool g_usb_mirror_active = false;
 static bool g_ble_slow_adv_applied = false;
 static uint32_t g_adv_start_ms = 0u;
+static uint8_t g_last_brightness = 255u;
 
 struct DebouncedButton {
     int pin;
@@ -131,19 +137,26 @@ static bool IRAM_ATTR on_color_trans_done(esp_lcd_panel_io_handle_t,
 
 class MotoServerCallbacks : public NimBLEServerCallbacks {
     void onConnect(NimBLEServer* srv, ble_gap_conn_desc* desc) override {
-        g_ble_connected = true;
-        // Request Apple-friendly low-latency connection interval: 15..30 ms (units of 1.25ms -> 12..24)
         srv->updateConnParams(desc->conn_handle, 12, 24, 0, 400);
-        g_engine.queue_status();
+        g_ble_peer_mtu.store(srv->getPeerMTU(desc->conn_handle));
+        g_ble_connected.store(true);
+        g_ble_evt_connected.store(true);
     }
     void onDisconnect(NimBLEServer*) override {
-        g_ble_connected = false;
-        g_ble_slow_adv_applied = false;
-        g_adv_start_ms = millis();
-        NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
-        adv->setMinInterval(32);
-        adv->setMaxInterval(48);
-        NimBLEDevice::startAdvertising();
+        g_ble_connected.store(false);
+        g_ble_evt_disconnected.store(true);
+    }
+};
+
+class MotoTxCallbacks : public NimBLECharacteristicCallbacks {
+    void onSubscribe(NimBLECharacteristic*, ble_gap_conn_desc* desc, uint16_t subValue) override {
+        if (subValue > 0u) {
+            NimBLEServer* srv = NimBLEDevice::getServer();
+            if (srv && desc) {
+                g_ble_peer_mtu.store(srv->getPeerMTU(desc->conn_handle));
+            }
+            g_ble_evt_connected.store(true);
+        }
     }
 };
 
@@ -159,6 +172,7 @@ class MotoRxCallbacks : public NimBLECharacteristicCallbacks {
 
 static void init_display_driver() {
     g_dma_done_sem = xSemaphoreCreateBinary();
+    if (!g_dma_done_sem) return;
     xSemaphoreGive(g_dma_done_sem);
 
     const size_t band_bytes = static_cast<size_t>(MOTO_SCREEN_W) * MOTO_BAND_H * sizeof(uint16_t);
@@ -209,7 +223,10 @@ static void init_display_driver() {
     if (err == ESP_OK && g_panel) {
         esp_lcd_panel_reset(g_panel);
         esp_lcd_panel_init(g_panel);
+        esp_lcd_panel_invert_color(g_panel, LCD_INVERT_COLOR);
         esp_lcd_panel_disp_on_off(g_panel, true);
+    } else {
+        g_panel = nullptr;
     }
 }
 
@@ -233,6 +250,7 @@ static void init_ble() {
 
     g_tx_char = svc->createCharacteristic(
         kTxCharUuid, NIMBLE_PROPERTY::NOTIFY | NIMBLE_PROPERTY::READ);
+    g_tx_char->setCallbacks(new MotoTxCallbacks());
     svc->start();
 
     NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
@@ -292,20 +310,41 @@ void setup() {
     ledcAttachPin(PIN_LCD_BL, 0);
     ledcWrite(0, 204); // ~80% backlight PWM
 
-    const uint32_t epoch = static_cast<uint32_t>(esp_timer_get_time() ^ 0x4D4E5632u);
+    const uint32_t epoch = esp_random();
     g_engine.init(MOTO_HW_KIND, MOTO_SCREEN_W, MOTO_SCREEN_H, MOTO_CAPS_MASK, epoch);
 
     init_display_driver();
     init_ble();
     run_boot_benchmark();
+    // Clear synthetic benchmark scene before accepting real iPhone session
+    g_engine.init(MOTO_HW_KIND, MOTO_SCREEN_W, MOTO_SCREEN_H, MOTO_CAPS_MASK, epoch);
 }
 
 void loop() {
     const uint32_t now_ms = millis();
+    const uint32_t frame_start_ms = now_ms;
     poll_hardware_buttons(now_ms);
 
+    // Handle BLE lifecycle transitions strictly in the single owner loop task
+    if (g_ble_evt_disconnected.exchange(false)) {
+        g_engine.reset_link();
+        g_ble_slow_adv_applied = false;
+        g_adv_start_ms = now_ms;
+        if (!g_ble_connected.load()) {
+            NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
+            adv->stop();
+            adv->setMinInterval(32);
+            adv->setMaxInterval(48);
+            NimBLEDevice::startAdvertising();
+        }
+    }
+    if (g_ble_evt_connected.exchange(false)) {
+        g_engine.reset_link();
+        g_engine.queue_status();
+    }
+
     // After 30s disconnected, step BLE advertising down from 20ms to 152.5..211.25ms
-    if (!g_ble_connected && !g_ble_slow_adv_applied && (now_ms - g_adv_start_ms >= 30000u)) {
+    if (!g_ble_connected.load() && !g_ble_slow_adv_applied && (now_ms - g_adv_start_ms >= 30000u)) {
         NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
         adv->stop();
         adv->setMinInterval(244); // 152.5 ms
@@ -320,15 +359,26 @@ void loop() {
         if (ch == 'M' || ch == 'm') g_usb_mirror_active = !g_usb_mirror_active;
     }
 
-    // 1. Drain SPSC RX ring into MapState & push queued STATUS/ACK notifications
+    // 1. Drain SPSC RX ring into MapState & push queued STATUS/ACK notifications when subscribed
     g_engine.process_rx(now_ms);
-    if (g_ble_connected && g_tx_char) {
+    if (g_ble_connected.load() && g_tx_char && g_tx_char->getSubscribedCount() > 0u) {
+        const uint16_t mtu = g_ble_peer_mtu.load();
+        size_t max_chunk = (mtu > 23u) ? static_cast<size_t>(mtu - 3u) : 20u;
+        if (max_chunk > 240u) max_chunk = 240u;
         uint8_t tx[240];
-        const size_t n = g_engine.pop_tx_bytes(tx, sizeof(tx));
+        const size_t n = g_engine.pop_tx_bytes(tx, max_chunk);
         if (n > 0u) {
             g_tx_char->setValue(tx, n);
             g_tx_char->notify();
         }
+    }
+
+    // Apply brightness updates from phone VIEW_CFG
+    const uint8_t req_br = g_engine.state().view_cfg.brightness;
+    const uint8_t clamped_br = (req_br <= 100u && req_br > 0u) ? static_cast<uint8_t>((req_br * 255u) / 100u) : 204u;
+    if (clamped_br != g_last_brightness) {
+        ledcWrite(0, clamped_br);
+        g_last_brightness = clamped_br;
     }
 
     // 2. Project scene once per frame & overlap CPU band N+1 with SPI DMA band N
@@ -342,8 +392,11 @@ void loop() {
         g_engine.render_band(y, bh, px, true);
 
         if (g_panel && g_dma_done_sem) {
-            xSemaphoreTake(g_dma_done_sem, portMAX_DELAY);
-            esp_lcd_panel_draw_bitmap(g_panel, 0, y, MOTO_SCREEN_W, y + bh, px);
+            if (xSemaphoreTake(g_dma_done_sem, pdMS_TO_TICKS(250)) == pdTRUE) {
+                if (esp_lcd_panel_draw_bitmap(g_panel, 0, y, MOTO_SCREEN_W, y + bh, px) != ESP_OK) {
+                    xSemaphoreGive(g_dma_done_sem);
+                }
+            }
         }
 
 #ifdef USB_PREVIEW_MIRROR
@@ -360,6 +413,13 @@ void loop() {
 #endif
         buf_idx ^= 1;
     }
+    if (g_panel && g_dma_done_sem) {
+        if (xSemaphoreTake(g_dma_done_sem, pdMS_TO_TICKS(250)) == pdTRUE) {
+            xSemaphoreGive(g_dma_done_sem);
+        }
+    }
 
-    vTaskDelay(pdMS_TO_TICKS(30));
+    const uint32_t elapsed = millis() - frame_start_ms;
+    const uint32_t sleep_ms = (elapsed < 33u) ? (33u - elapsed) : 1u;
+    vTaskDelay(pdMS_TO_TICKS(sleep_ms));
 }

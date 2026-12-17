@@ -224,6 +224,7 @@ export class HeadingSnapStateMachine {
   private unsnapStrikes = 0;
   private offrouteDistStrikes = 0;
   private offrouteTurnStrikes = 0;
+  private onRouteRecoveryStrikes = 0;
   offRoute = false;
   private lastRerouteT = -999.0;
   private rerouteInFlight = false;
@@ -239,6 +240,7 @@ export class HeadingSnapStateMachine {
     this.unsnapStrikes = 0;
     this.offrouteDistStrikes = 0;
     this.offrouteTurnStrikes = 0;
+    this.onRouteRecoveryStrikes = 0;
     this.offRoute = false;
     this.rerouteInFlight = false;
   }
@@ -305,25 +307,28 @@ export class HeadingSnapStateMachine {
         }
       } else {
         this.lowVSince = null;
+        this.stopAnchorU = null;
         this.state = vKmh <= 10.0 ? 'SLOW' : 'MOVING';
       }
     } else {
-      let movedM = 0.0;
-      if (this.stopAnchorU !== null) {
-        const mU = this.route ? this.route.mPerUnit : 0.49;
-        movedM = Math.hypot(fix.xU - this.stopAnchorU[0], fix.yU - this.stopAnchorU[1]) * mU;
+      if (this.stopAnchorU === null) {
+        this.stopAnchorU = [fix.xU, fix.yU];
       }
+      const mU = this.route ? this.route.mPerUnit : 0.49;
+      const movedM = Math.hypot(fix.xU - this.stopAnchorU[0], fix.yU - this.stopAnchorU[1]) * mU;
       if (vKmh > 7.0) {
         if (this.highVSince === null) this.highVSince = fix.tS;
         if (fix.tS - this.highVSince >= 0.8 || movedM > 8.0) {
           this.state = vKmh <= 10.0 ? 'SLOW' : 'MOVING';
           this.lowVSince = null;
+          this.stopAnchorU = null;
         }
       } else {
         this.highVSince = null;
         if (movedM > 8.0) {
           this.state = 'SLOW';
           this.lowVSince = null;
+          this.stopAnchorU = null;
         }
       }
     }
@@ -332,6 +337,7 @@ export class HeadingSnapStateMachine {
     let rawDM = 999.0;
     let rawSProj = this.sPrevM;
     let rawTanDeg = this.measHdgDeg;
+    let snappedFixOk = false;
     if (this.route !== null && fix.hAccM <= 50.0) {
       const sMin = this.snapped ? Math.max(0.0, this.sPrevM - 20.0) : 0.0;
       const sMax = this.snapped
@@ -348,6 +354,7 @@ export class HeadingSnapStateMachine {
           this.snapped = true;
           this.sPrevM = rawSProj;
           this.unsnapStrikes = 0;
+          snappedFixOk = true;
         } else if (this.snapped) {
           if (rawDM > dThresh + 6.0 || !hdgOk) {
             this.unsnapStrikes += 1;
@@ -359,32 +366,53 @@ export class HeadingSnapStateMachine {
       }
     }
 
-    // 3. Off-route detection on RAW fix
+    // 3. Off-route detection, recovery & reroute retry cooldown on RAW fix
     let rerouteNow = false;
-    if (this.route !== null && !this.offRoute && fix.hAccM <= 50.0) {
-      const offDThresh = Math.max(25.0, Math.min(2.0 * fix.hAccM, 50.0));
-      if (rawDM > offDThresh && vKmh > 5.0) {
-        this.offrouteDistStrikes += 1;
+    if (this.route !== null && fix.hAccM <= 50.0) {
+      if (this.offRoute) {
+        if (snappedFixOk) {
+          this.onRouteRecoveryStrikes += 1;
+          if (this.onRouteRecoveryStrikes >= 3) {
+            this.offRoute = false;
+            this.offrouteDistStrikes = 0;
+            this.offrouteTurnStrikes = 0;
+            this.rerouteInFlight = false;
+            this.onRouteRecoveryStrikes = 0;
+          }
+        } else {
+          this.onRouteRecoveryStrikes = 0;
+          if (!this.rerouteInFlight && fix.tS - this.lastRerouteT >= 10.0 && vKmh > 5.0) {
+            this.rerouteInFlight = true;
+            this.lastRerouteT = fix.tS;
+            rerouteNow = true;
+          }
+        }
       } else {
-        this.offrouteDistStrikes = 0;
-      }
+        const offDThresh = Math.max(25.0, Math.min(2.0 * fix.hAccM, 50.0));
+        if (rawDM > offDThresh && vKmh > 5.0) {
+          this.offrouteDistStrikes += 1;
+        } else {
+          this.offrouteDistStrikes = 0;
+        }
 
-      const man = this.route.activeManeuver(this.sPrevM);
-      const passedTurn = this.sPrevM >= man.sTurnM + 20.0 || rawDM >= 8.0;
-      const hdgDiv = Math.abs(angDiffDeg(this.measHdgDeg, rawTanDeg)) > 50.0 && vKmh > 5.0;
-      if (passedTurn && hdgDiv) {
-        this.offrouteTurnStrikes += 1;
-      } else {
-        this.offrouteTurnStrikes = 0;
-      }
+        const man = this.route.activeManeuver(this.sPrevM);
+        const passedTurn = this.sPrevM >= man.sTurnM + 20.0 || rawDM >= 8.0;
+        const hdgDiv = Math.abs(angDiffDeg(this.measHdgDeg, rawTanDeg)) > 50.0 && vKmh > 5.0;
+        if (passedTurn && hdgDiv) {
+          this.offrouteTurnStrikes += 1;
+        } else {
+          this.offrouteTurnStrikes = 0;
+        }
 
-      if (this.offrouteDistStrikes >= 3 || this.offrouteTurnStrikes >= 2) {
-        this.offRoute = true;
-        this.snapped = false;
-        if (!this.rerouteInFlight && fix.tS - this.lastRerouteT >= 10.0) {
-          this.rerouteInFlight = true;
-          this.lastRerouteT = fix.tS;
-          rerouteNow = true;
+        if (this.offrouteDistStrikes >= 3 || this.offrouteTurnStrikes >= 2) {
+          this.offRoute = true;
+          this.snapped = false;
+          this.onRouteRecoveryStrikes = 0;
+          if (!this.rerouteInFlight && fix.tS - this.lastRerouteT >= 10.0) {
+            this.rerouteInFlight = true;
+            this.lastRerouteT = fix.tS;
+            rerouteNow = true;
+          }
         }
       }
     }
@@ -403,7 +431,8 @@ export class HeadingSnapStateMachine {
       hdg = this.lockedHdgDeg;
     } else if (this.state === 'SLOW') {
       if (this.snapped && this.route !== null) {
-        const [sx, sy, tan] = this.route.sampleAtS(this.sPrevM + 6.0);
+        const [sx, sy] = this.route.sampleAtS(this.sPrevM);
+        const [, , tan] = this.route.sampleAtS(this.sPrevM + 6.0);
         outX = Math.round(sx);
         outY = Math.round(sy);
         hdg = this.filterHeading(tan, dt, 0.6);

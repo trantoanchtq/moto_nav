@@ -141,10 +141,21 @@ def _decode_packed_varints(buf: bytes, signed: bool = False) -> list[int]:
     return out
 
 
-def parse_osm_pbf_full(pbf_path: Path) -> tuple[dict[int, tuple[float, float]], list[tuple[list[int], dict[str, str]]], list[tuple[float, float, dict[str, str]]]]:
+def parse_osm_pbf_full(
+    pbf_path: Path,
+    bbox: tuple[float, float, float, float] | None = None,
+) -> tuple[dict[int, tuple[float, float]], list[tuple[list[int], dict[str, str]]], list[tuple[float, float, dict[str, str]]]]:
     nodes: dict[int, tuple[float, float]] = {}
     ways: list[tuple[list[int], dict[str, str]]] = []
     tagged_nodes: list[tuple[float, float, dict[str, str]]] = []
+    pad = 0.015
+    min_lat = (bbox[0] - pad) if bbox else -90.0
+    min_lon = (bbox[1] - pad) if bbox else -180.0
+    max_lat = (bbox[2] + pad) if bbox else 90.0
+    max_lon = (bbox[3] + pad) if bbox else 180.0
+
+    def in_box(lat: float, lon: float) -> bool:
+        return (min_lat <= lat <= max_lat) and (min_lon <= lon <= max_lon)
 
     with open(pbf_path, "rb") as fp:
         while True:
@@ -188,9 +199,9 @@ def parse_osm_pbf_full(pbf_path: Path) -> tuple[dict[int, tuple[float, float]], 
                 elif fn == 17 and wt == 0:
                     granularity = val
                 elif fn == 19 and wt == 0:
-                    lat_off = val
+                    lat_off = (val - (1 << 64)) if val >= (1 << 63) else val
                 elif fn == 20 and wt == 0:
-                    lon_off = val
+                    lon_off = (val - (1 << 64)) if val >= (1 << 63) else val
 
             for grp in pgroups:
                 for fn, wt, val in _iter_pb_fields(grp):
@@ -216,7 +227,9 @@ def parse_osm_pbf_full(pbf_path: Path) -> tuple[dict[int, tuple[float, float]], 
                             clon += lons[i]
                             lat = 1e-9 * (lat_off + granularity * clat)
                             lon = 1e-9 * (lon_off + granularity * clon)
-                            nodes[nid] = (lat, lon)
+                            inside = (bbox is None) or in_box(lat, lon)
+                            if inside:
+                                nodes[nid] = (lat, lon)
                             if kv_idx < kv_len:
                                 ntags: dict[str, str] = {}
                                 while kv_idx < kv_len:
@@ -227,16 +240,16 @@ def parse_osm_pbf_full(pbf_path: Path) -> tuple[dict[int, tuple[float, float]], 
                                     if kv_idx < kv_len:
                                         v = keys_vals[kv_idx]
                                         kv_idx += 1
-                                        if k < len(strings) and v < len(strings):
+                                        if inside and k < len(strings) and v < len(strings):
                                             ntags[strings[k]] = strings[v]
-                                if ntags:
+                                if inside and ntags:
                                     tagged_nodes.append((lat, lon, ntags))
                     elif fn == 1 and wt == 2:  # Node
                         nid, nlat, nlon = 0, 0, 0
                         nkeys, nvals = [], []
                         for nfn, nwt, nval in _iter_pb_fields(val):
                             if nfn == 1 and nwt == 0:
-                                nid = nval
+                                nid = (nval >> 1) ^ -(nval & 1)
                             elif nfn == 2 and nwt == 2:
                                 nkeys = _decode_packed_varints(nval, signed=False)
                             elif nfn == 3 and nwt == 2:
@@ -247,11 +260,12 @@ def parse_osm_pbf_full(pbf_path: Path) -> tuple[dict[int, tuple[float, float]], 
                                 nlon = (nval >> 1) ^ -(nval & 1)
                         lat = 1e-9 * (lat_off + granularity * nlat)
                         lon = 1e-9 * (lon_off + granularity * nlon)
-                        nodes[nid] = (lat, lon)
-                        if nkeys:
-                            ntags = {strings[k]: strings[v] for k, v in zip(nkeys, nvals) if k < len(strings) and v < len(strings)}
-                            if ntags:
-                                tagged_nodes.append((lat, lon, ntags))
+                        if (bbox is None) or in_box(lat, lon):
+                            nodes[nid] = (lat, lon)
+                            if nkeys:
+                                ntags = {strings[k]: strings[v] for k, v in zip(nkeys, nvals) if k < len(strings) and v < len(strings)}
+                                if ntags:
+                                    tagged_nodes.append((lat, lon, ntags))
                     elif fn == 3 and wt == 2:  # Way
                         keys, vals, refs = [], [], []
                         for wfn, wwt, wval in _iter_pb_fields(val):
@@ -261,14 +275,20 @@ def parse_osm_pbf_full(pbf_path: Path) -> tuple[dict[int, tuple[float, float]], 
                                 vals = _decode_packed_varints(wval, signed=False)
                             elif wfn == 8 and wwt == 2:
                                 refs = _decode_packed_varints(wval, signed=True)
+                        if len(refs) < 2 or not keys:
+                            continue
                         tags = {strings[k]: strings[v] for k, v in zip(keys, vals) if k < len(strings) and v < len(strings)}
-                        if "highway" in tags and len(refs) >= 2:
+                        if "highway" in tags:
                             nrefs = []
                             cur = 0
+                            any_in = (bbox is None)
                             for dr in refs:
                                 cur += dr
                                 nrefs.append(cur)
-                            ways.append((nrefs, tags))
+                                if not any_in and cur in nodes:
+                                    any_in = True
+                            if any_in:
+                                ways.append((nrefs, tags))
     return nodes, ways, tagged_nodes
 
 
@@ -442,6 +462,9 @@ def clip_and_encode_tiles(ways_xy: list[dict]) -> dict[tuple[int, int], bytes]:
         tx, ty = tkey
         polys = tile_polys[tkey]
         labels = tile_labels[tkey]
+        if len(polys) > 255:
+            # Keep longest / highest-class 255 polylines so u8 poly_count never overflows
+            polys = sorted(polys, key=lambda p: (0 if p.road_class == 0 else 1, _poly_len(p.pts)))[-255:]
         body = encode_tile_body(tx, ty, polys, labels)
         if len(body) > MAX_TILE_BODY_BYTES:
             labels = []
@@ -718,39 +741,36 @@ def generate_demo_signs() -> tuple[list[dict], list[dict]]:
     return zones, alerts
 
 
-def build_signs_from_pbf(pbf_path: Path) -> tuple[list[dict], list[dict]]:
-    nodes, raw_ways, tagged_nodes = parse_osm_pbf_full(pbf_path)
+def extract_from_parsed(
+    nodes: dict[int, tuple[float, float]],
+    raw_ways: list[tuple[list[int], dict[str, str]]],
+    tagged_nodes: list[tuple[float, float, dict[str, str]]],
+    bbox: tuple[float, float, float, float] | None = None,
+) -> tuple[list[dict], list[dict], list[dict]]:
+    ways_xy: list[dict] = []
     zones: list[dict] = []
     alerts: list[dict] = []
-    for refs, tags in raw_ways:
-        lim, fl = parse_osm_speed_kmh(tags)
-        if lim <= 0:
-            continue
-        pts = [latlon_to_units(*nodes[nid]) for nid in refs if nid in nodes]
-        for a, b in zip(pts[:-1], pts[1:]):
-            zones.append({"ax": a[0], "ay": a[1], "bx": b[0], "by": b[1], "limit": lim, "flags": fl})
-    for lat, lon, tags in tagged_nodes:
-        cls = classify_osm_sign_node(tags)
-        if cls is not None:
-            xu, yu = latlon_to_units(lat, lon)
-            alerts.append({"x": xu, "y": yu, "sign_type": cls[0], "value": cls[1], "heading_deg": 65535})
-    return zones, alerts
-
-
-def build_from_pbf(pbf_path: Path) -> list[dict]:
-    nodes, raw_ways = parse_osm_pbf(pbf_path)
-    ways_xy = []
     for refs, tags in raw_ways:
         cls = classify_osm_way(tags)
         if cls is None:
             continue
         rclass, oneway, bridge, tunnel, no_moto = cls
-        pts = []
+        chains: list[list[tuple[int, int]]] = []
+        cur_pts: list[tuple[int, int]] = []
         for nid in refs:
             ll = nodes.get(nid)
             if ll is not None:
-                pts.append(latlon_to_units(ll[0], ll[1]))
-        if len(pts) >= 2:
+                cur_pts.append(latlon_to_units(ll[0], ll[1]))
+            else:
+                if len(cur_pts) >= 2:
+                    chains.append(cur_pts)
+                cur_pts = []
+        if len(cur_pts) >= 2:
+            chains.append(cur_pts)
+        if not chains:
+            continue
+        lim, fl = parse_osm_speed_kmh(tags)
+        for pts in chains:
             ways_xy.append({
                 "pts": pts,
                 "class": rclass,
@@ -760,12 +780,35 @@ def build_from_pbf(pbf_path: Path) -> list[dict]:
                 "no_moto": no_moto,
                 "name": tags.get("name", ""),
             })
+            if lim > 0:
+                for a, b in zip(pts[:-1], pts[1:]):
+                    zones.append({"ax": a[0], "ay": a[1], "bx": b[0], "by": b[1], "limit": lim, "flags": fl})
+    for lat, lon, tags in tagged_nodes:
+        if bbox is not None and not (bbox[0] <= lat <= bbox[2] and bbox[1] <= lon <= bbox[3]):
+            continue
+        cls = classify_osm_sign_node(tags)
+        if cls is not None:
+            xu, yu = latlon_to_units(lat, lon)
+            alerts.append({"x": xu, "y": yu, "sign_type": cls[0], "value": cls[1], "heading_deg": 65535})
+    return ways_xy, zones, alerts
+
+
+def build_signs_from_pbf(pbf_path: Path, bbox: tuple[float, float, float, float] | None = None) -> tuple[list[dict], list[dict]]:
+    nodes, raw_ways, tagged_nodes = parse_osm_pbf_full(pbf_path, bbox=bbox)
+    _, zones, alerts = extract_from_parsed(nodes, raw_ways, tagged_nodes, bbox=bbox)
+    return zones, alerts
+
+
+def build_from_pbf(pbf_path: Path, bbox: tuple[float, float, float, float] | None = None) -> list[dict]:
+    nodes, raw_ways, tagged_nodes = parse_osm_pbf_full(pbf_path, bbox=bbox)
+    ways_xy, _, _ = extract_from_parsed(nodes, raw_ways, tagged_nodes, bbox=bbox)
     return ways_xy
 
 
 def main():
     parser = argparse.ArgumentParser(description="Build MotoNav .mnav offline tile archive + signs_city.bin")
     parser.add_argument("--pbf", default="", help="Input .osm.pbf file path")
+    parser.add_argument("--bbox", default="", help="Optional min_lat,min_lon,max_lat,max_lon crop filter")
     parser.add_argument("--demo", action="store_true", help="Generate synthetic HCMC test city")
     parser.add_argument("--out", default=str(Path(__file__).resolve().parents[1] / "tests" / "out" / "hcmc_demo.mnav"))
     parser.add_argument("--signs-out", default="", help="Output signs_city.bin path (default: beside --out)")
@@ -773,11 +816,18 @@ def main():
     parser.add_argument("--stats", action="store_true", help="Benchmark mmap lookup latency")
     args = parser.parse_args()
 
+    bbox: tuple[float, float, float, float] | None = None
+    if args.bbox:
+        parts = [float(x.strip()) for x in args.bbox.split(",")]
+        if len(parts) != 4:
+            raise ValueError("--bbox must be min_lat,min_lon,max_lat,max_lon")
+        bbox = (parts[0], parts[1], parts[2], parts[3])
+
     t0 = time.perf_counter()
     if args.pbf:
         pbf_p = Path(args.pbf)
-        ways_xy = build_from_pbf(pbf_p)
-        zones, alerts = build_signs_from_pbf(pbf_p)
+        nodes, raw_ways, tagged_nodes = parse_osm_pbf_full(pbf_p, bbox=bbox)
+        ways_xy, zones, alerts = extract_from_parsed(nodes, raw_ways, tagged_nodes, bbox=bbox)
     else:
         ways_xy = generate_demo_hcmc_ways()
         zones, alerts = generate_demo_signs()
@@ -788,6 +838,12 @@ def main():
         alerts.extend(ea)
 
     tiles = clip_and_encode_tiles(ways_xy)
+    if bbox is not None:
+        bx0, by0 = latlon_to_units(bbox[0], bbox[1])
+        bx1, by1 = latlon_to_units(bbox[2], bbox[3])
+        tx0, ty0 = tile_index_of(bx0), tile_index_of(by0)
+        tx1, ty1 = tile_index_of(bx1), tile_index_of(by1)
+        tiles = {k: v for k, v in tiles.items() if (tx0 <= k[0] <= tx1 and ty0 <= k[1] <= ty1)}
     out_path = Path(args.out)
     stats = write_mnav(out_path, tiles)
     signs_path = Path(args.signs_out) if args.signs_out else (out_path.parent / "signs_city.bin")

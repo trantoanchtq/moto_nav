@@ -77,9 +77,10 @@ enum ManeuverType : uint8_t {
     MAN_ARRIVE          = 14u,
 };
 
-// Exact floor division by 512 (matches arithmetic right shift X >> 9 for negative ints)
+// Exact floor division by 512 (matches arithmetic right shift X >> 9 for negative ints, INT32_MIN-safe)
 inline int32_t floor_div_512(int32_t v) noexcept {
-    return (v >= 0) ? (v >> 9) : -(((-v) + 511) >> 9);
+    const int64_t vv = static_cast<int64_t>(v);
+    return (vv >= 0) ? static_cast<int32_t>(vv >> 9) : static_cast<int32_t>(-(((-vv) + 511) >> 9));
 }
 
 inline int32_t tile_local_coord(int32_t v, int32_t t) noexcept {
@@ -319,6 +320,7 @@ public:
     FrameStreamParser() noexcept { reset(); }
 
     void reset() noexcept {
+        state_ = State::READ_HDR;
         hdr_pos_ = 0u;
         frag_pos_ = 0u;
         asm_active_ = false;

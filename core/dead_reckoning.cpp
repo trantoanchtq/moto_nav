@@ -93,7 +93,7 @@ DisplayPose DeadReckoning::update(const MapState& state, uint32_t now_ms) noexce
     out.gps_lost = (age_ms > 5000u) || !gps_flag;
 
     const SpeedSample spd = fused_speed(state, now_ms);
-    out.speed_cmps = stopped_flag ? 0u : spd.cm_s;
+    out.speed_cmps = (stopped_flag || (out.gps_lost && spd.src == SpeedSample::Src::PHONE)) ? 0u : spd.cm_s;
 
     // Dead-reckoning capped at 1.0s from latest fix, disabled when stopped or GPS lost
     uint32_t dr_dt_ms = (age_ms <= 1000u) ? age_ms : 1000u;
@@ -101,36 +101,41 @@ DisplayPose DeadReckoning::update(const MapState& state, uint32_t now_ms) noexce
         dr_dt_ms = 0u;
     }
 
-    const uint16_t cos_lat_q15 = state.has_hello ? state.hello.cos_lat0_q15 : 32189u;
-    int32_t target_x_q4 = state.pose.x * 16;
-    int32_t target_y_q4 = state.pose.y * 16;
+    const uint16_t cos_lat_q15 = (state.has_hello && state.hello.cos_lat0_q15 > 0u) ? state.hello.cos_lat0_q15 : 32189u;
+    int32_t target_x_q4 = disp_x_q4_;
+    int32_t target_y_q4 = disp_y_q4_;
     uint16_t target_hdg = (state.pose.heading_cdeg < 36000u) ? state.pose.heading_cdeg : disp_hdg_cdeg_;
     uint32_t s_cur_dm = state.pose.s_dm;
 
-    if (snapped_flag && has_route_flag && state.route.valid && state.pose.s_dm != 0xFFFFFFFFu) {
-        // Advance s along the route polyline (cm/s * ms / 10000 = dm)
-        const uint32_t ds_dm = (static_cast<uint32_t>(out.speed_cmps) * dr_dt_ms) / 10000u;
-        s_cur_dm = state.pose.s_dm + ds_dm;
+    if (!out.gps_lost) {
+        target_x_q4 = state.pose.x * 16;
+        target_y_q4 = state.pose.y * 16;
 
-        int32_t rx = state.pose.x;
-        int32_t ry = state.pose.y;
-        uint16_t rhdg = target_hdg;
-        if (state.route.sample_at_s(s_cur_dm, rx, ry, rhdg)) {
-            target_x_q4 = rx * 16;
-            target_y_q4 = ry * 16;
-            if (!stopped_flag && ds_dm > 0u) {
-                target_hdg = rhdg;
+        if (snapped_flag && has_route_flag && state.route.valid && state.pose.s_dm != 0xFFFFFFFFu) {
+            // Advance s along the route polyline (cm/s * ms / 10000 = dm)
+            const uint32_t ds_dm = (static_cast<uint32_t>(out.speed_cmps) * dr_dt_ms) / 10000u;
+            s_cur_dm = state.pose.s_dm + ds_dm;
+
+            int32_t rx = state.pose.x;
+            int32_t ry = state.pose.y;
+            uint16_t rhdg = target_hdg;
+            if (state.route.sample_at_s(s_cur_dm, rx, ry, rhdg)) {
+                target_x_q4 = rx * 16;
+                target_y_q4 = ry * 16;
+                if (!stopped_flag && ds_dm > 0u) {
+                    target_hdg = rhdg;
+                }
             }
+        } else if (dr_dt_ms > 0u && out.speed_cmps > 0u && target_hdg < 36000u) {
+            // Linear extrapolation when unsnapped/off-route
+            const uint64_t dist_ground_q4 = (static_cast<uint64_t>(out.speed_cmps) * dr_dt_ms * 32ull) / 100000ull;
+            const int32_t dist_merc_q4 = static_cast<int32_t>((dist_ground_q4 * 32768ull) / cos_lat_q15);
+            target_x_q4 += (dist_merc_q4 * sin_q15(target_hdg)) >> 15;
+            target_y_q4 += (dist_merc_q4 * cos_q15(target_hdg)) >> 15;
         }
-    } else if (dr_dt_ms > 0u && out.speed_cmps > 0u && target_hdg < 36000u) {
-        // Linear extrapolation when unsnapped/off-route
-        // distance in ground meters * 2 = Mercator units; in Q4:
-        // dist_q4_ground = (speed_cmps * dr_dt_ms * 32) / 100000
-        // Mercator = ground / cos_lat0
-        const uint64_t dist_ground_q4 = (static_cast<uint64_t>(out.speed_cmps) * dr_dt_ms * 32ull) / 100000ull;
-        const int32_t dist_merc_q4 = static_cast<int32_t>((dist_ground_q4 * 32768ull) / cos_lat_q15);
-        target_x_q4 += (dist_merc_q4 * sin_q15(target_hdg)) >> 15;
-        target_y_q4 += (dist_merc_q4 * cos_q15(target_hdg)) >> 15;
+    } else {
+        err_x_q4_ = 0;
+        err_y_q4_ = 0;
     }
 
     // Smooth decay of position error (tau = 250ms => alpha ~= dt / (250 + dt))
@@ -146,7 +151,7 @@ DisplayPose DeadReckoning::update(const MapState& state, uint32_t now_ms) noexce
     disp_y_q4_ = target_y_q4 + err_y_q4_;
 
     // Rate-limited heading smoothing (<= 90 deg/s = 9000 cdeg/s)
-    if (dt_ms > 0u && !stopped_flag) {
+    if (dt_ms > 0u && !stopped_flag && !out.gps_lost) {
         const int32_t diff = angle_diff_cdeg(target_hdg, disp_hdg_cdeg_);
         const int32_t max_step = static_cast<int32_t>((9000u * dt_ms) / 1000u);
         int32_t step = (diff * static_cast<int32_t>(dt_ms)) / 250;

@@ -239,6 +239,7 @@ public:
         if (c == INVALID_SOCKET) return false;
         if (client_sock_ != INVALID_SOCKET) closesocket(client_sock_);
         client_sock_ = c;
+        tx_buf_.clear();
         u_long nb = 1;
         ioctlsocket(client_sock_, FIONBIO, &nb);
         BOOL nodelay = TRUE;
@@ -253,18 +254,45 @@ public:
         if (r == 0) {
             closesocket(client_sock_);
             client_sock_ = INVALID_SOCKET;
+            tx_buf_.clear();
             return -1;
         }
         const int err = WSAGetLastError();
         if (err == WSAEWOULDBLOCK) return 0;
         closesocket(client_sock_);
         client_sock_ = INVALID_SOCKET;
+        tx_buf_.clear();
         return -1;
     }
 
     void send_bytes(const uint8_t* data, size_t len) {
         if (client_sock_ == INVALID_SOCKET || !data || len == 0u) return;
-        send(client_sock_, reinterpret_cast<const char*>(data), static_cast<int>(len), 0);
+        tx_buf_.insert(tx_buf_.end(), data, data + len);
+        flush_tx();
+    }
+
+    void flush_tx() {
+        if (client_sock_ == INVALID_SOCKET || tx_buf_.empty()) return;
+        size_t sent_total = 0u;
+        while (sent_total < tx_buf_.size()) {
+            const int chunk = static_cast<int>(std::min<size_t>(tx_buf_.size() - sent_total, 4096u));
+            const int w = send(client_sock_, reinterpret_cast<const char*>(tx_buf_.data() + sent_total), chunk, 0);
+            if (w > 0) {
+                sent_total += static_cast<size_t>(w);
+            } else {
+                const int err = WSAGetLastError();
+                if (err != WSAEWOULDBLOCK) {
+                    closesocket(client_sock_);
+                    client_sock_ = INVALID_SOCKET;
+                    tx_buf_.clear();
+                    return;
+                }
+                break;
+            }
+        }
+        if (sent_total > 0u) {
+            tx_buf_.erase(tx_buf_.begin(), tx_buf_.begin() + static_cast<ptrdiff_t>(sent_total));
+        }
     }
 
     bool has_client() const { return client_sock_ != INVALID_SOCKET; }
@@ -279,6 +307,7 @@ private:
     bool wsa_ok_ = false;
     SOCKET listen_sock_ = INVALID_SOCKET;
     SOCKET client_sock_ = INVALID_SOCKET;
+    std::vector<uint8_t> tx_buf_;
 };
 
 class UsbMirrorReceiver {
@@ -432,8 +461,11 @@ int main(int argc, char** argv) {
             if (rh.len > 65536u) break;
             ReplayChunk c;
             c.t_ms = rh.t_ms;
-            c.data.resize(rh.len);
-            if (rh.len > 0u) rf.read(reinterpret_cast<char*>(c.data.data()), rh.len);
+            if (rh.len > 0u) {
+                c.data.resize(rh.len);
+                rf.read(reinterpret_cast<char*>(c.data.data()), rh.len);
+                if (rf.gcount() != static_cast<std::streamsize>(rh.len)) break;
+            }
             replay_chunks.push_back(std::move(c));
         }
         std::printf("Loaded %zu trace chunks from %s\n", replay_chunks.size(), cfg.replay_path.c_str());
@@ -533,14 +565,23 @@ int main(int argc, char** argv) {
         }
     };
 
+    uint64_t last_loop_tick = t_start;
+    uint32_t sim_ms = 0u;
+    int lane_demo_idx = 0;
+    int sign_demo_idx = 0;
+
     while (running) {
         const uint64_t now_tick = GetTickCount64();
+        const uint64_t dt_tick = now_tick - last_loop_tick;
+        last_loop_tick = now_tick;
+        if (!paused) {
+            sim_ms += static_cast<uint32_t>(dt_tick);
+        }
         const uint32_t elapsed_ms = static_cast<uint32_t>(now_tick - t_start);
         if (cfg.max_seconds > 0u && elapsed_ms >= cfg.max_seconds * 1000u) {
             break;
         }
 
-    int lane_demo_idx = 0;
     auto cycle_lane_demo = [&]() {
         lane_demo_idx = (lane_demo_idx + 1) % 4;
         LaneInfoMsg lm{};
@@ -572,7 +613,6 @@ int main(int argc, char** argv) {
         engine.set_lane_info(lm);
     };
 
-    int sign_demo_idx = 0;
     auto cycle_sign_demo = [&]() {
         sign_demo_idx = (sign_demo_idx + 1) % 4;
         TrafficSignMsg ts{};
@@ -689,46 +729,49 @@ int main(int argc, char** argv) {
             if (!cfg.usb_port.empty()) {
                 usb_rx.poll(fb, kDefaultW, kDefaultH);
             } else if (!cfg.replay_path.empty()) {
-                // Fast replay paced by recorded timestamps
-                while (replay_idx < replay_chunks.size() && replay_chunks[replay_idx].t_ms <= elapsed_ms) {
+                // Fast replay paced by recorded active simulation time
+                while (replay_idx < replay_chunks.size() && replay_chunks[replay_idx].t_ms <= sim_ms) {
                     const auto& c = replay_chunks[replay_idx++];
                     engine.ingest_rx_bytes(c.data.data(), c.data.size());
+                    engine.process_rx(sim_ms);
                 }
-                engine.process_rx(elapsed_ms);
+                engine.process_rx(sim_ms);
                 if (replay_idx >= replay_chunks.size() && cfg.headless && cfg.max_seconds == 0u) {
-                    // Finish shortly after replay completes in headless mode
                     static uint32_t done_ms = 0u;
-                    if (done_ms == 0u) done_ms = elapsed_ms;
-                    if (elapsed_ms - done_ms > 200u) running = false;
+                    if (done_ms == 0u) done_ms = sim_ms;
+                    if (sim_ms - done_ms > 200u) running = false;
                 }
             } else {
                 if (tcp.poll_accept()) {
                     std::printf("Phone client connected\n");
+                    engine.reset_link();
                     engine.queue_status();
                 }
                 uint8_t rx_tmp[1024];
                 int r = 0;
                 while ((r = tcp.recv_bytes(rx_tmp, sizeof(rx_tmp))) > 0) {
                     if (rec_file.is_open()) {
-                        TraceRecordHdr rh{elapsed_ms, static_cast<uint32_t>(r)};
+                        TraceRecordHdr rh{sim_ms, static_cast<uint32_t>(r)};
                         rec_file.write(reinterpret_cast<const char*>(&rh), sizeof(rh));
                         rec_file.write(reinterpret_cast<const char*>(rx_tmp), r);
                     }
                     engine.ingest_rx_bytes(rx_tmp, static_cast<size_t>(r));
+                    engine.process_rx(sim_ms);
                 }
                 if (r < 0 && cfg.exit_on_disconnect) {
                     running = false;
                 }
-                engine.process_rx(elapsed_ms);
+                engine.process_rx(sim_ms);
                 uint8_t tx_tmp[256];
                 const size_t tn = engine.pop_tx_bytes(tx_tmp, sizeof(tx_tmp));
                 if (tn > 0u) tcp.send_bytes(tx_tmp, tn);
+                tcp.flush_tx();
             }
         }
 
         // Keep rendering live even while paused so zoom / pan / North-Up / theme buttons respond immediately!
         static uint32_t render_ms = 0u;
-        if (!paused) render_ms = elapsed_ms;
+        if (!paused) render_ms = sim_ms;
         if (cfg.usb_port.empty()) {
             const FrameScene& sc = engine.tick_and_prepare(render_ms);
             for (int y = 0; y < kDefaultH; y += kBandHeight) {

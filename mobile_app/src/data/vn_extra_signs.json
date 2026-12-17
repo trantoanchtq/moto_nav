@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "note": "Vietnam community/AI traffic signs & speed limits. Verified template corridors marked template_verify_on_road.",
+  "speed_zones": [
+    {
+      "id": "demo_speed_50",
+      "road": "Đoạn mô phỏng giới hạn 50 km/h (KDC)",
+      "start_lat": 10.78340,
+      "start_lon": 106.70500,
+      "end_lat": 10.78590,
+      "end_lon": 106.70530,
+      "speed_limit_kmh": 50,
+      "in_residential": true,
+      "verified": true,
+      "source": "demo_simulation"
+    },
+    {
+      "id": "hn_pham_van_dong_speed60",
+      "road": "Đường Phạm Văn Đồng (làn cơ giới/hỗn hợp)",
+      "start_lat": 21.04680,
+      "start_lon": 105.78270,
+      "end_lat": 21.07420,
+      "end_lon": 105.78590,
+      "speed_limit_kmh": 60,
+      "in_residential": true,
+      "verified": false,
+      "source": "template_verify_on_road"
+    }
+  ],
+  "alerts": [
+    {
+      "id": "demo_enter_kdc",
+      "sign_type": 3,
+      "value": 50,
+      "lat": 10.78415,
+      "lon": 106.70500,
+      "heading_deg": 0,
+      "source": "demo_simulation"
+    },
+    {
+      "id": "demo_cam_red_light",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 10.78460,
+      "lon": 106.70500,
+      "heading_deg": 0,
+      "source": "demo_simulation"
+    },
+    {
+      "id": "hn_pvd_cam_speed",
+      "sign_type": 2,
+      "value": 60,
+      "lat": 21.05850,
+      "lon": 105.78410,
+      "heading_deg": 7,
+      "source": "template_verify_on_road"
+    }
+  ]
+}

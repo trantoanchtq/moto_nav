@@ -252,9 +252,12 @@ def synthesize_sample_pair(item: dict) -> tuple[NormalizedRoute, NormalizedRoute
     )
 
 
-def render_html_report(results: list[dict], out_path: Path, sample_mode: bool) -> None:
+def render_html_report(results: list[dict], out_path: Path, mode_info: str | bool) -> None:
+    if isinstance(mode_info, bool):
+        mode_label = "OFFLINE SAMPLE MODE (chưa có API key)" if mode_info else "LIVE API BENCHMARK"
+    else:
+        mode_label = mode_info
     payload_json = json.dumps(results, ensure_ascii=False)
-    mode_label = "OFFLINE SAMPLE MODE (chưa có API key)" if sample_mode else "LIVE API BENCHMARK"
     html = f"""<!doctype html>
 <html lang="vi">
 <head>
@@ -404,8 +407,15 @@ def main():
         })
 
     out_path = Path(args.out)
-    render_html_report(results, out_path, use_sample)
-    print(f"Exported {len(results)} route comparisons to {out_path}")
+    if use_sample:
+        mode_label = "OFFLINE SAMPLE MODE (chưa có API key)"
+    elif goong_key and google_key:
+        mode_label = "LIVE API BENCHMARK (Goong + Google)"
+    else:
+        live_name = "Goong" if goong_key else "Google"
+        mode_label = f"MIXED MODE (Live {live_name} + Offline Sample)"
+    render_html_report(results, out_path, mode_label)
+    print(f"Exported {len(results)} route comparisons ({mode_label}) to {out_path}")
 
 
 if __name__ == "__main__":

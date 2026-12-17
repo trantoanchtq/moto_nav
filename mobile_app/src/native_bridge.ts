@@ -33,6 +33,7 @@ export interface MotoNavNativeInterface {
   disconnectTcp(): void;
   tcpWriteBase64(b64: string): boolean;
   openMnav(path: string): boolean;
+  openBundledMap(): { ok: boolean; tileCount: number; datasetVer: number; signsB64?: string | null };
   getMnavTileBase64(tx: number, ty: number): string | null;
   addListener?(eventName: string, listener: (payload: any) => void): NativeSubscription;
 }

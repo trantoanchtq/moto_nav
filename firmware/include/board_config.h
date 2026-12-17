@@ -21,6 +21,7 @@
     #define PIN_LCD_RST           1
     #define PIN_LCD_BL            0
     #define LCD_SPI_HZ            (80 * 1000 * 1000)
+    #define LCD_INVERT_COLOR      true
 
     // User & Vehicle I/O
     #define PIN_BTN_USER          9
@@ -38,7 +39,7 @@
     #define MOTO_SCREEN_W         466
     #define MOTO_SCREEN_H         466
     #define MOTO_BAND_H           32
-    #define MOTO_CAPS_MASK        0x0007u // CAP_CAN | CAP_PSRAM | CAP_AMOLED
+    #define MOTO_CAPS_MASK        0x0006u // CAP_PSRAM | CAP_AMOLED (CAN disabled until P1)
 
     // Avoid GPIO 35, 36, 37 (occupied by OPI PSRAM on N16R8 modules)
     #define PIN_LCD_SCK           12
@@ -48,6 +49,7 @@
     #define PIN_LCD_RST           14
     #define PIN_LCD_BL            21
     #define LCD_SPI_HZ            (80 * 1000 * 1000)
+    #define LCD_INVERT_COLOR      false
 
     #define PIN_BTN_USER          0
     #define PIN_BTN_ZOOM_IN       6

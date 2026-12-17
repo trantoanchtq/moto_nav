@@ -13,11 +13,14 @@ import {
   LANE_DIR_RIGHT,
   LANE_DIR_STRAIGHT,
   LANE_FLAG_DIVIDER,
+  LANE_FLAG_UPCOMING,
   LANE_FORBID_MOTO,
   LANE_RECOMMENDED,
+  MAN_ARRIVE,
   MAN_LEFT,
   MAN_RIGHT,
   MAN_ROUNDABOUT,
+  MSG_POSE,
   MSG_ROUTE_CHUNK,
   MSG_TILE,
   SIGN_CAM_RED_LIGHT,
@@ -25,6 +28,7 @@ import {
   SIGN_LIMIT_OVERSPEED,
   SIGN_LIMIT_RESIDENTIAL,
   SIGN_LIMIT_VERIFIED,
+  FLAG_GPS_OK,
   bytesToHex,
   cosLat0Q15,
   crc16Ccitt,
@@ -323,7 +327,13 @@ function testRouteAdapter() {
   });
   check(googleNorm.provider === 'google' && googleNorm.alleySteps === 1 && googleNorm.durationS === 250, 'Google parse failed');
   const geom = toRouteGeometry(9, goongNorm);
-  check(geom.maneuvers.length === 2 && geom.maneuvers[1].exitOrMod === 2, 'toRouteGeometry maneuver mapping failed');
+  check(
+    geom.maneuvers.length === 3 &&
+      geom.maneuvers[1].sTurnM === 450 &&
+      geom.maneuvers[1].exitOrMod === 2 &&
+      geom.maneuvers[2].type === MAN_ARRIVE,
+    'toRouteGeometry start-of-step + MAN_ARRIVE mapping failed',
+  );
   console.log('[PASS] RouteAdapter & Google Maps !3d!4d link parser');
 }
 
@@ -374,7 +384,10 @@ function testOfflineDataAndTransport() {
     isConnected: () => true,
     maxWriteLen: () => 244,
     canSendWriteWithoutResponse: () => allowWrite,
-    write: (b) => written.push(b),
+    write: (b) => {
+      written.push(b);
+      return true;
+    },
   };
   let epochResets = 0;
   let retryFailed = 0;
@@ -556,13 +569,236 @@ async function testLiveSimPcE2E() {
   );
 }
 
+function testAuditRegressions() {
+  // 1. Atomic activeMsg prevents POSE interleaving mid-TILE + handles MTU=20 for >2KB tiles
+  const wireChunks = [];
+  let acceptWrite = true;
+  let curMtu = 20;
+  const link = {
+    name: 'MTU20',
+    isConnected: () => true,
+    maxWriteLen: () => curMtu,
+    canSendWriteWithoutResponse: () => acceptWrite,
+    write: (b) => {
+      if (!acceptWrite) return false;
+      wireChunks.push(new Uint8Array(b));
+      // Simulate BLE GATT buffer full after 3 chunks of active tile
+      if (wireChunks.length === 3) acceptWrite = false;
+      return true;
+    },
+  };
+  const s = new MotoNavSession(link);
+  const bigTile = new Uint8Array(2400);
+  bigTile.set([1, 0, 0, 0, 2, 0, 0, 0, 0, 0]);
+  for (let i = 10; i < bigTile.length; i++) bigTile[i] = i & 0xff;
+  s.sendRawTile(1, 2, bigTile, false, 100);
+  check(wireChunks.length === 3, 'Expected write pause after 3 GATT chunks');
+  // While tile paused mid-fragment, queue a POSE message -> must NOT corrupt ongoing TILE
+  s.sendPose({ tMs: 5, x: 100, y: 200, sDm: 0, headingCdeg: 0, speedCmps: 400, yawDdps: 0, hAccM: 5, flags: 1 });
+  acceptWrite = true;
+  for (let k = 0; k < 200; k++) {
+    acceptWrite = true;
+    if (s.flush(200 + k) === 0) break;
+  }
+  const rxDec = new FrameStreamDecoder();
+  const decodedMsgs = [];
+  for (const ch of wireChunks) {
+    for (const m of rxDec.feed(ch)) decodedMsgs.push(m);
+  }
+  check(
+    decodedMsgs.length === 2 &&
+      decodedMsgs[0].type === MSG_TILE &&
+      decodedMsgs[0].status === ACK_OK &&
+      decodedMsgs[0].body.length === 2400 &&
+      decodedMsgs[1].type === MSG_POSE &&
+      decodedMsgs[1].status === ACK_OK,
+    'MTU=20 2.4KB tile + POSE must decode intact without interleaving',
+  );
+
+  // 2. MAX_IN_FLIGHT_RELIABLE=2 retries without deadlock
+  let retryDrops = 0;
+  const retryLink = {
+    name: 'RETRY',
+    isConnected: () => true,
+    maxWriteLen: () => 244,
+    canSendWriteWithoutResponse: () => true,
+    write: () => true,
+  };
+  const rs = new MotoNavSession(retryLink, { onReliableFailed: () => { retryDrops += 1; } });
+  rs.sendRawTile(1, 1, hexToBytes('01000000010000000000'), false, 100);
+  rs.sendRawTile(1, 2, hexToBytes('01000000020000000000'), false, 100);
+  rs.sendRawTile(1, 3, hexToBytes('01000000030000000000'), false, 100);
+  check(rs.pendingCount() === 2, `Expected MAX_IN_FLIGHT=2, got ${rs.pendingCount()}`);
+  for (let t = 700; t <= 4000; t += 600) rs.poll(t);
+  check(rs.retriesIssued >= 6 && retryDrops === 3, `Expected all 3 un-ACKed tiles to retry & fail cleanly, got drops=${retryDrops}`);
+
+  // 3. HeadingSnapStateMachine STOPPED initial anchor exit + SLOW sPrevM + offRoute recovery
+  const cosQ15 = cosLat0Q15(21.05);
+  const cosF = cosQ15 / 32768.0;
+  const [rx0, ry0] = latLonToUnits(21.05, 105.78);
+  const route = new RouteGeometry(77, [[rx0, ry0], [rx0, ry0 + 400]], cosF);
+  const sm = new HeadingSnapStateMachine(route);
+  const f0 = sm.step({ tS: 1, xU: rx0, yU: ry0, speedMps: 0.5, courseDeg: 0, courseAccDeg: 10, hAccM: 5, gpsOk: true });
+  check(f0.state === 'STOPPED', 'Should begin STOPPED');
+  // Drift >8m at low speed (< 7 km/h) -> initial stopAnchorU must let STOPPED transition to SLOW
+  const f1 = sm.step({ tS: 4, xU: rx0, yU: ry0 + 22, speedMps: 1.5, courseDeg: 0, courseAccDeg: 10, hAccM: 5, gpsOk: true });
+  check(f1.state === 'SLOW' && f1.snapped && Math.abs(f1.yU - (ry0 + 22)) <= 2, 'SLOW must stay at sPrevM, not jump +6m');
+  // Drift off route then recover with 3 good snapped fixes
+  for (let i = 0; i < 4; i++) {
+    sm.step({ tS: 10 + i, xU: rx0 + 120, yU: ry0 + 40 + i * 20, speedMps: 5.0, courseDeg: 90, courseAccDeg: 10, hAccM: 5, gpsOk: true });
+  }
+  check(sm.offRoute, 'Expected offRoute after deviating 60m');
+  for (let i = 0; i < 3; i++) {
+    sm.step({ tS: 20 + i, xU: rx0, yU: ry0 + 120 + i * 10, speedMps: 5.0, courseDeg: 0, courseAccDeg: 10, hAccM: 5, gpsOk: true });
+  }
+  check(!sm.offRoute && sm.snapped, 'Expected auto-recovery from offRoute after 3 snapped fixes');
+
+  // 4. LaneDatabase warnAheadM=100 at 60m ahead
+  const laneDb = new LaneDatabase();
+  laneDb.loadJson(JSON.parse(fs.readFileSync(path.join(MOTO_NAV_DIR, 'data', 'hanoi_lanes.json'), 'utf-8')));
+  const seg0 = laneDb.segments[0];
+  const vx = seg0.bx - seg0.ax;
+  const vy = seg0.by - seg0.ay;
+  const sLen = Math.hypot(vx, vy);
+  const backU = 60.0 / seg0.mPerUnit;
+  const qx = Math.round(seg0.ax - backU * (vx / sLen));
+  const qy = Math.round(seg0.ay - backU * (vy / sLen));
+  const upLane = laneDb.match(qx, qy, seg0.headingDeg);
+  check(upLane !== null && (upLane.flags & LANE_FLAG_UPCOMING) !== 0 && upLane.distM >= 50 && upLane.distM <= 70, 'LaneDatabase upcoming 60m match failed');
+
+  // 5. Real Hanoi 53k-zone spatial index performance benchmark
+  const hanoiSignsPath = path.join(MOBILE_DIR, 'modules', 'motonav-native', 'ios', 'Resources', 'hanoi_signs.bin');
+  if (fs.existsSync(hanoiSignsPath)) {
+    const tracker = new TrafficSignTracker();
+    tracker.loadMnsg(fs.readFileSync(hanoiSignsPath));
+    const t0 = performance.now();
+    for (let i = 0; i < 200; i++) {
+      const [px, py] = latLonToUnits(21.0285 + (i % 20) * 0.001, 105.8542 + (i % 10) * 0.001);
+      tracker.evaluate(px, py, 10, 12.0, null, null, false);
+    }
+    const dt = performance.now() - t0;
+    check(tracker.speedZones.length > 40000 && dt < 50.0, `Expected 200 evals on 53k zones < 50ms, took ${dt.toFixed(1)}ms`);
+    console.log(`[PASS] Audit regressions + 53k Hanoi zone spatial evals (${tracker.speedZones.length} zones, 200 evals in ${dt.toFixed(1)}ms)`);
+  } else {
+    console.log('[PASS] Audit regressions (unit checks)');
+  }
+}
+
+async function testRealHanoiSimPcE2E() {
+  const hanoiMnav = path.join(MOBILE_DIR, 'modules', 'motonav-native', 'ios', 'Resources', 'hanoi.mnav');
+  const hanoiSigns = path.join(MOBILE_DIR, 'modules', 'motonav-native', 'ios', 'Resources', 'hanoi_signs.bin');
+  const simExe = path.join(MOTO_NAV_DIR, 'build', 'sim_pc.exe');
+  if (!fs.existsSync(hanoiMnav) || !fs.existsSync(simExe)) {
+    console.log('[SKIP] hanoi.mnav or sim_pc.exe not found');
+    return;
+  }
+
+  const shotsDir = path.join(MOTO_NAV_DIR, 'tests', 'out', 'frames_hanoi_real');
+  fs.rmSync(shotsDir, { recursive: true, force: true });
+  fs.mkdirSync(shotsDir, { recursive: true });
+
+  const port = 9023;
+  const simProc = spawn(
+    simExe,
+    ['--headless', '--exit-on-disconnect', '--port', String(port), '--screenshot-dir', shotsDir, '--max-seconds', '15'],
+    { stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  let stdout = '';
+  simProc.stdout.on('data', (d) => { stdout += d.toString(); });
+
+  const sock = await new Promise((resolve, reject) => {
+    const start = Date.now();
+    const tryConn = () => {
+      const s = net.createConnection({ host: '127.0.0.1', port }, () => resolve(s));
+      s.on('error', () => {
+        s.destroy();
+        if (Date.now() - start > 4000) reject(new Error('Timed out connecting to sim_pc (9023)'));
+        else setTimeout(tryConn, 60);
+      });
+    };
+    tryConn();
+  });
+
+  const acks = [];
+  const sess = new MotoNavSession(
+    {
+      name: 'TCP_HN',
+      isConnected: () => !sock.destroyed,
+      maxWriteLen: () => 244,
+      canSendWriteWithoutResponse: () => !sock.destroyed,
+      write: (bytes) => sock.write(bytes),
+    },
+    { onAck: (a) => acks.push(a) },
+  );
+  sock.on('data', (chunk) => sess.onRxBytes(new Uint8Array(chunk)));
+
+  const reader = new MnavNodeReader(hanoiMnav);
+  const tracker = new TrafficSignTracker();
+  if (fs.existsSync(hanoiSigns)) tracker.loadMnsg(fs.readFileSync(hanoiSigns));
+  const laneDb = new LaneDatabase();
+  laneDb.loadJson(JSON.parse(fs.readFileSync(path.join(MOTO_NAV_DIR, 'data', 'hanoi_lanes.json'), 'utf-8')));
+
+  const [p0x, p0y] = latLonToUnits(21.0470, 105.7827);
+  const [p1x, p1y] = latLonToUnits(21.0730, 105.7858);
+  const cosQ15 = cosLat0Q15(21.055);
+  const route = new RouteGeometry(
+    301,
+    [[p0x, p0y], [p1x, p1y]],
+    cosQ15 / 32768.0,
+    [{ sTurnM: 1200.0, type: MAN_RIGHT, exitOrMod: 0, street: 'PHẠM VĂN ĐỒNG' }],
+  );
+
+  sess.sendHello({ protoVer: 2, flags: 0x01, cosLat0Q15: cosQ15, phoneMonotonicMs: 1000, datasetVer: reader.datasetVer });
+  sess.sendTripClock({ remDistM: 2800, etaMin: 5, nowMin: 17 * 60 + 30, phoneBat: 92, screenMode: 1 });
+  sess.sendRouteChunk({ routeId: 301, s0Dm: 0, pts: route.ptsU });
+  sess.sendManeuver({ routeId: 301, sTurnDm: 12000, type: MAN_RIGHT, exitOrMod: 0, sNextDm: 0, nextType: 0, street: 'PHẠM VĂN ĐỒNG' });
+
+  const sm = new HeadingSnapStateMachine(route);
+  for (let i = 0; i < 14; i++) {
+    const frac = i / 14.0;
+    const lat = 21.0470 + frac * (21.0730 - 21.0470);
+    const lon = 105.7827 + frac * (105.7858 - 105.7827);
+    const [xu, yu] = latLonToUnits(lat, lon);
+    const est = sm.step({ tS: i * 0.4, xU: xu, yU: yu, speedMps: 60 / 3.6, courseDeg: 7.0, courseAccDeg: 5.0, hAccM: 5.0, gpsOk: true });
+    if (i === 7) sess.sendViewCfg({ zoomMode: 0, theme: 1, brightness: 100, rotation: 0 });
+    const txc = tileIndexOf(est.xU);
+    const tyc = tileIndexOf(est.yU);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        if (!sess.hasTileSent(txc + dx, tyc + dy)) {
+          const raw = reader.getTile(txc + dx, tyc + dy);
+          if (raw) sess.sendRawTile(txc + dx, tyc + dy, raw, false, i * 400);
+        }
+      }
+    }
+    sess.sendPose(estimateToPoseMsg(est, i * 400, 0, 5, true, false));
+    const ln = laneDb.match(est.xU, est.yU, est.headingDeg);
+    if (ln) sess.sendLaneInfo(ln);
+    sess.sendTrafficSign(tracker.evaluate(est.xU, est.yU, est.headingDeg, est.speedMps, route, est.sM, est.snapped));
+    await new Promise((r) => setTimeout(r, 70));
+  }
+
+  await new Promise((r) => setTimeout(r, 250));
+  const tileAcks = acks.filter((a) => a.type === MSG_TILE && a.status === ACK_OK).length;
+  check(tileAcks >= 6, `Expected >= 6 real Hanoi tile ACKs, got ${tileAcks}`);
+  sock.end();
+  const exitCode = await new Promise((resolve) => simProc.on('close', resolve));
+  check(exitCode === 0, `sim_pc.exe (Hanoi E2E) exited ${exitCode}`);
+  check(/rx_err=0/.test(stdout) && /dropped=0/.test(stdout), `Hanoi E2E summary error: ${stdout}`);
+  const pngs = fs.readdirSync(shotsDir).filter((f) => f.endsWith('.png'));
+  check(pngs.length >= 2, `Expected >= 2 real Hanoi PNGs, got ${pngs.length}`);
+  console.log(`[PASS] Real Hanoi .mnav E2E (tileAcks=${tileAcks}, pngs=${pngs.length})`);
+}
+
 async function main() {
   testGoldenParity();
   testNavStateMachine();
   testRouteAdapter();
   testOfflineDataAndTransport();
+  testAuditRegressions();
   if (!UNIT_ONLY) {
     await testLiveSimPcE2E();
+    await testRealHanoiSimPcE2E();
   }
   console.log(`ALL MOBILE_APP CHECKS PASSED (${checks} assertions)`);
 }

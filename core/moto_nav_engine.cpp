@@ -23,6 +23,23 @@ void MotoNavEngine::init(uint8_t hw_kind, uint16_t w, uint16_t h, uint16_t caps,
     dr_.reset();
 }
 
+void MotoNavEngine::reset_link() noexcept {
+    tx_head_ = 0u;
+    tx_tail_ = 0u;
+    rx_ring_.reset();
+    parser_.reset();
+    state_.has_maneuver = false;
+    state_.has_lane_info = false;
+    state_.lane_rx_ms = 0u;
+    state_.has_traffic_sign = false;
+    state_.sign_rx_ms = 0u;
+    state_.maneuver_rx_ms = 0u;
+    state_.route.valid = false;
+    state_.route.count = 0u;
+    state_.pan_x_u = 0;
+    state_.pan_y_u = 0;
+}
+
 void MotoNavEngine::on_message_thunk(const ParsedMessage& msg, void* ctx) noexcept {
     if (ctx) {
         static_cast<MotoNavEngine*>(ctx)->on_message(msg);
@@ -96,6 +113,7 @@ void MotoNavEngine::on_message(const ParsedMessage& msg) noexcept {
             if (decode_hello(msg.body, msg.body_len, m)) {
                 state_.hello = m;
                 state_.has_hello = true;
+                state_.recompute_route_s();
                 ++rx_msgs_ok_;
                 queue_ack(msg.type, msg.seq, ACK_OK);
                 queue_status();
@@ -110,6 +128,7 @@ void MotoNavEngine::on_message(const ParsedMessage& msg) noexcept {
             if (decode_maneuver(msg.body, msg.body_len, m)) {
                 state_.maneuver = m;
                 state_.has_maneuver = true;
+                state_.maneuver_rx_ms = current_ms_;
                 ++rx_msgs_ok_;
             } else {
                 ++rx_msgs_err_;
@@ -152,7 +171,9 @@ void MotoNavEngine::on_message(const ParsedMessage& msg) noexcept {
         case MsgType::TRIP_CLOCK: {
             TripClockMsg m{};
             if (decode_trip_clock(msg.body, msg.body_len, m)) {
+                const uint8_t prev_mode = state_.has_trip ? state_.trip.screen_mode : 1u;
                 state_.trip = m;
+                if (m.screen_mode == 0xFFu) state_.trip.screen_mode = prev_mode;
                 state_.has_trip = true;
                 ++rx_msgs_ok_;
             } else {
@@ -164,6 +185,7 @@ void MotoNavEngine::on_message(const ParsedMessage& msg) noexcept {
             ViewCfgMsg m{};
             if (decode_view_cfg(msg.body, msg.body_len, m)) {
                 state_.view_cfg = m;
+                state_.north_up = (m.rotation & 0x01u) != 0u;
                 ++rx_msgs_ok_;
             } else {
                 ++rx_msgs_err_;
@@ -175,6 +197,7 @@ void MotoNavEngine::on_message(const ParsedMessage& msg) noexcept {
             if (decode_traffic_sign(msg.body, msg.body_len, m)) {
                 state_.traffic_sign = m;
                 state_.has_traffic_sign = (m.speed_limit_kmh > 0u || m.alert_count > 0u);
+                state_.sign_rx_ms = current_ms_;
                 ++rx_msgs_ok_;
             } else {
                 ++rx_msgs_err_;
@@ -186,6 +209,7 @@ void MotoNavEngine::on_message(const ParsedMessage& msg) noexcept {
             if (decode_lane_info(msg.body, msg.body_len, m)) {
                 state_.lane_info = m;
                 state_.has_lane_info = (m.count > 0u);
+                state_.lane_rx_ms = current_ms_;
                 ++rx_msgs_ok_;
             } else {
                 ++rx_msgs_err_;
@@ -223,6 +247,25 @@ void MotoNavEngine::process_rx(uint32_t now_ms) noexcept {
 const FrameScene& MotoNavEngine::tick_and_prepare(uint32_t now_ms) noexcept {
     current_ms_ = now_ms;
     last_pose_ = dr_.update(state_, now_ms);
+    if (last_pose_.valid) {
+        const int32_t cam_x_u = (last_pose_.x_q4 >> 4) + state_.pan_x_u;
+        const int32_t cam_y_u = (last_pose_.y_q4 >> 4) + state_.pan_y_u;
+        state_.last_center_tx = floor_div_512(cam_x_u);
+        state_.last_center_ty = floor_div_512(cam_y_u);
+        state_.has_center_tile = true;
+    }
+    // Expire dynamic lane/sign overlays after 15s without fresh phone packet or on GPS loss
+    if (last_pose_.gps_lost) {
+        state_.has_lane_info = false;
+        state_.has_traffic_sign = false;
+    } else {
+        if (state_.has_lane_info && state_.lane_rx_ms != 0u && (now_ms - state_.lane_rx_ms > 15000u)) {
+            state_.has_lane_info = false;
+        }
+        if (state_.has_traffic_sign && state_.sign_rx_ms != 0u && (now_ms - state_.sign_rx_ms > 15000u)) {
+            state_.has_traffic_sign = false;
+        }
+    }
     renderer_.prepare_frame(state_, last_pose_, screen_w_, screen_h_, scene_);
     scene_.blink_phase = ((now_ms / 400u) & 1u) != 0u;
     return scene_;

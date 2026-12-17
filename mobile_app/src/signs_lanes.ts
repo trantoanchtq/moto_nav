@@ -197,13 +197,12 @@ export class LaneDatabase {
       if (len2 === 0) continue;
       const segLenM = Math.hypot(vx, vy) * seg.mPerUnit;
       const tRaw = ((xU - seg.ax) * vx + (yU - seg.ay) * vy) / len2;
-      const tClamp = Math.max(0.0, Math.min(1.0, tRaw));
-      const px = seg.ax + tClamp * vx;
-      const py = seg.ay + tClamp * vy;
-      const perpM = Math.hypot(xU - px, yU - py) * seg.mPerUnit;
-      if (perpM > seg.radiusM) continue;
+      const px = seg.ax + tRaw * vx;
+      const py = seg.ay + tRaw * vy;
+      const lateralM = Math.hypot(xU - px, yU - py) * seg.mPerUnit;
+      if (lateralM > seg.radiusM) continue;
 
-      let score = perpM;
+      let score = lateralM;
       let flags = seg.flags;
       let distM = 0;
       if (tRaw < 0.0) {
@@ -227,17 +226,68 @@ export class LaneDatabase {
 export class TrafficSignTracker {
   speedZones: SpeedZoneEntry[] = [];
   alerts: SignAlertEntry[] = [];
+  private zoneBuckets = new Map<string, number[]>();
+  private alertBuckets = new Map<string, number[]>();
+
+  private static bucketCoord(u: number): number {
+    return Math.floor(u / 512.0);
+  }
+
+  private indexZone(idx: number, z: SpeedZoneEntry): void {
+    const pad = 64; // >25m matching corridor margin
+    const tx0 = TrafficSignTracker.bucketCoord(Math.min(z.ax, z.bx) - pad);
+    const tx1 = TrafficSignTracker.bucketCoord(Math.max(z.ax, z.bx) + pad);
+    const ty0 = TrafficSignTracker.bucketCoord(Math.min(z.ay, z.by) - pad);
+    const ty1 = TrafficSignTracker.bucketCoord(Math.max(z.ay, z.by) + pad);
+    for (let tx = tx0; tx <= tx1; tx++) {
+      for (let ty = ty0; ty <= ty1; ty++) {
+        const k = `${tx},${ty}`;
+        let arr = this.zoneBuckets.get(k);
+        if (!arr) {
+          arr = [];
+          this.zoneBuckets.set(k, arr);
+        }
+        arr.push(idx);
+      }
+    }
+  }
+
+  private indexAlert(idx: number, a: SignAlertEntry): void {
+    const k = `${TrafficSignTracker.bucketCoord(a.x)},${TrafficSignTracker.bucketCoord(a.y)}`;
+    let arr = this.alertBuckets.get(k);
+    if (!arr) {
+      arr = [];
+      this.alertBuckets.set(k, arr);
+    }
+    arr.push(idx);
+  }
 
   loadMnsg(buf: Uint8Array): void {
     const parsed = parseMnsgBinary(buf);
-    this.speedZones.push(...parsed.speedZones);
-    this.alerts.push(...parsed.alerts);
+    for (const z of parsed.speedZones) {
+      const idx = this.speedZones.length;
+      this.speedZones.push(z);
+      this.indexZone(idx, z);
+    }
+    for (const a of parsed.alerts) {
+      const idx = this.alerts.length;
+      this.alerts.push(a);
+      this.indexAlert(idx, a);
+    }
   }
 
   loadExtraJson(raw: any): void {
     const parsed = parseExtraSignsJson(raw);
-    this.speedZones.push(...parsed.speedZones);
-    this.alerts.push(...parsed.alerts);
+    for (const z of parsed.speedZones) {
+      const idx = this.speedZones.length;
+      this.speedZones.push(z);
+      this.indexZone(idx, z);
+    }
+    for (const a of parsed.alerts) {
+      const idx = this.alerts.length;
+      this.alerts.push(a);
+      this.indexAlert(idx, a);
+    }
   }
 
   evaluate(
@@ -250,23 +300,38 @@ export class TrafficSignTracker {
     snapped: boolean,
   ): TrafficSignMsg {
     const mPerU = route ? route.mPerUnit : 0.491;
+    const bx = TrafficSignTracker.bucketCoord(xU);
+    const by = TrafficSignTracker.bucketCoord(yU);
 
-    // 1. Speed limit on current corridor segment (0 = unknown -> hide)
+    // 1. Closest heading-aligned speed zone from spatial bucket (0 = unknown -> hide)
     let speedLimitKmh = 0;
     let limitFlags = 0;
-    for (const z of this.speedZones) {
-      const vx = z.bx - z.ax;
-      const vy = z.by - z.ay;
-      const len2 = vx * vx + vy * vy;
-      if (len2 === 0) continue;
-      const t = Math.max(0.0, Math.min(1.0, ((xU - z.ax) * vx + (yU - z.ay) * vy) / len2));
-      const px = z.ax + t * vx;
-      const py = z.ay + t * vy;
-      const dM = Math.hypot(xU - px, yU - py) * mPerU;
-      if (dM <= 25.0) {
-        speedLimitKmh = z.limitKmh;
-        limitFlags = z.flags;
-        break;
+    let bestZoneScore = Infinity;
+    const candZoneIdxs = this.zoneBuckets.get(`${bx},${by}`);
+    if (candZoneIdxs) {
+      for (const zi of candZoneIdxs) {
+        const z = this.speedZones[zi];
+        const vx = z.bx - z.ax;
+        const vy = z.by - z.ay;
+        const len2 = vx * vx + vy * vy;
+        if (len2 === 0) continue;
+        const t = Math.max(0.0, Math.min(1.0, ((xU - z.ax) * vx + (yU - z.ay) * vy) / len2));
+        const px = z.ax + t * vx;
+        const py = z.ay + t * vy;
+        const dM = Math.hypot(xU - px, yU - py) * mPerU;
+        if (dM <= 25.0) {
+          const segHdg = headingOfVec(vx, vy);
+          const dirDiff = Math.min(
+            Math.abs(angDiffDeg(headingDeg, segHdg)),
+            Math.abs(angDiffDeg(headingDeg, (segHdg + 180.0) % 360.0)),
+          );
+          const score = dM + (dirDiff > 55.0 ? 20.0 : 0.0);
+          if (score < bestZoneScore) {
+            bestZoneScore = score;
+            speedLimitKmh = z.limitKmh;
+            limitFlags = z.flags;
+          }
+        }
       }
     }
 
@@ -275,41 +340,48 @@ export class TrafficSignTracker {
       limitFlags |= SIGN_LIMIT_OVERSPEED;
     }
 
-    // 2. Forward alerts within <= 400m corridor & heading alignment
+    // 2. Forward alerts within <= 400m (5x5 bucket window covers >512m around rider)
     const matched: TrafficSignAlert[] = [];
-    for (const a of this.alerts) {
-      if (a.headingDeg !== 65535 && Math.abs(angDiffDeg(headingDeg, a.headingDeg)) > 45.0) {
-        continue;
-      }
-      if (snapped && route !== null && sCurM !== null) {
-        const cand = route.findSnapCandidates(
-          a.x,
-          a.y,
-          Math.max(0.0, sCurM - 15.0),
-          Math.min(route.totalM, sCurM + 400.0),
-        );
-        if (!cand || cand.distM > 25.0) continue;
-        const remM = cand.sProjM - sCurM;
-        if (remM < -15.0 || remM > 400.0) continue;
-        matched.push({
-          signType: a.signType,
-          value: a.value,
-          distM: Math.max(0, Math.round(remM)),
-          sAlertDm: Math.round(cand.sProjM * 10.0) >>> 0,
-        });
-      } else {
-        const dxU = a.x - xU;
-        const dyU = a.y - yU;
-        const distM = Math.hypot(dxU, dyU) * mPerU;
-        if (distM > 400.0 || distM < 1.0) continue;
-        const bearing = headingOfVec(dxU, dyU);
-        if (Math.abs(angDiffDeg(headingDeg, bearing)) >= 45.0) continue;
-        matched.push({
-          signType: a.signType,
-          value: a.value,
-          distM: Math.round(distM),
-          sAlertDm: 0xffffffff,
-        });
+    for (let dx = -2; dx <= 2; dx++) {
+      for (let dy = -2; dy <= 2; dy++) {
+        const aIdxs = this.alertBuckets.get(`${bx + dx},${by + dy}`);
+        if (!aIdxs) continue;
+        for (const ai of aIdxs) {
+          const a = this.alerts[ai];
+          if (a.headingDeg !== 65535 && Math.abs(angDiffDeg(headingDeg, a.headingDeg)) > 45.0) {
+            continue;
+          }
+          if (snapped && route !== null && sCurM !== null) {
+            const cand = route.findSnapCandidates(
+              a.x,
+              a.y,
+              Math.max(0.0, sCurM - 15.0),
+              Math.min(route.totalM, sCurM + 400.0),
+            );
+            if (!cand || cand.distM > 25.0) continue;
+            const remM = cand.sProjM - sCurM;
+            if (remM < -15.0 || remM > 400.0) continue;
+            matched.push({
+              signType: a.signType,
+              value: a.value,
+              distM: Math.max(0, Math.round(remM)),
+              sAlertDm: Math.round(cand.sProjM * 10.0) >>> 0,
+            });
+          } else {
+            const dxU = a.x - xU;
+            const dyU = a.y - yU;
+            const distM = Math.hypot(dxU, dyU) * mPerU;
+            if (distM > 400.0 || distM < 1.0) continue;
+            const bearing = headingOfVec(dxU, dyU);
+            if (Math.abs(angDiffDeg(headingDeg, bearing)) >= 45.0) continue;
+            matched.push({
+              signType: a.signType,
+              value: a.value,
+              distM: Math.round(distM),
+              sAlertDm: 0xffffffff,
+            });
+          }
+        }
       }
     }
 
