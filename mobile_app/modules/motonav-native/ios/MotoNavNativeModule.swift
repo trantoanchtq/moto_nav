@@ -200,6 +200,9 @@ public class MotoNavNativeModule: Module {
 
     Function("startLocation") { (activityMode: String) in
       DispatchQueue.main.async {
+        if self.locMgr.authorizationStatus == .notDetermined {
+          self.locMgr.requestWhenInUseAuthorization()
+        }
         self.locMgr.requestAlwaysAuthorization()
         self.locMgr.activityType = (activityMode == "automotiveNavigation") ? .automotiveNavigation : .otherNavigation
         self.locMgr.allowsBackgroundLocationUpdates = true
@@ -431,7 +434,7 @@ public class MotoNavNativeModule: Module {
 
   fileprivate func handleLocations(_ locations: [CLLocation]) {
     guard let loc = locations.last,
-          abs(loc.timestamp.timeIntervalSinceNow) <= 5.0 else { return }
+          abs(loc.timestamp.timeIntervalSinceNow) <= 15.0 else { return }
     sendEvent("onLocationFix", [
       "tMs": Int(loc.timestamp.timeIntervalSince1970 * 1000.0),
       "lat": loc.coordinate.latitude,

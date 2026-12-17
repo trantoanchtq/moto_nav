@@ -653,6 +653,16 @@ function testAuditRegressions() {
   }
   check(!sm.offRoute && sm.snapped, 'Expected auto-recovery from offRoute after 3 snapped fixes');
 
+  // 3b. Pure-JS strict UTF-8 roundtrip & invalid sequence rejection (Hermes RN 0.76 safe)
+  const encMan = encodeManeuver({ routeId: 1, sTurnDm: 100, type: MAN_RIGHT, exitOrMod: 0, sNextDm: 0, nextType: 0, street: 'Phố Huế 🛵' });
+  const decMan = decodeManeuver(encMan);
+  check(decMan.street === 'Phố Huế 🛵', 'Pure-JS UTF-8 BMP+surrogate roundtrip failed');
+  const badUtf8 = new Uint8Array(encMan);
+  badUtf8[badUtf8.length - 1] = 0xff;
+  let utf8Rejected = false;
+  try { decodeManeuver(badUtf8); } catch { utf8Rejected = true; }
+  check(utf8Rejected, 'Pure-JS strict UTF-8 decoder must reject invalid sequence');
+
   // 4. LaneDatabase warnAheadM=100 at 60m ahead
   const laneDb = new LaneDatabase();
   laneDb.loadJson(JSON.parse(fs.readFileSync(path.join(MOTO_NAV_DIR, 'data', 'hanoi_lanes.json'), 'utf-8')));

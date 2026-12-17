@@ -514,6 +514,11 @@ void render_hud_band(const FrameScene& scene, int y0, int h,
         const uint16_t pcol = scene.is_panned ? th.hud_warn : (scene.north_up ? th.hud_accent : th.hud_subtext);
         draw_text_band(band_px, scene.width, y0, h, px0 + 5, py0 + 15,
                        kFontVn16, pill, std::strlen(pill), pcol, swap_bytes, scene.width - 6);
+    } else {
+        const char* wait_gps = "Đã kết nối – Chờ GPS...";
+        const int ww = measure_text_px(kFontVn16, wait_gps, std::strlen(wait_gps));
+        draw_text_band(band_px, scene.width, y0, h, (scene.width - ww) / 2, scene.map_y0 + 96,
+                       kFontVn16, wait_gps, std::strlen(wait_gps), th.hud_subtext, swap_bytes);
     }
 
     // Left-side traffic sign alert cards (max 2) + bottom-left vector speed limit circle

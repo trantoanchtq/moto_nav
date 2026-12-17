@@ -17,6 +17,7 @@ import {
   HeadingSnapStateMachine,
   RouteGeometry,
   estimateToPoseMsg,
+  headingOfVec,
 } from './src/nav_engine.ts';
 import {
   base64ToBytes,
@@ -26,6 +27,7 @@ import {
   type NativeLocationFix,
 } from './src/native_bridge.ts';
 import {
+  MAN_RIGHT,
   SIGN_CAM_RED_LIGHT,
   SIGN_CAM_SPEED,
   cosLat0Q15,
@@ -442,26 +444,72 @@ export default function App() {
     return () => subs.forEach((s) => s.remove());
   }, [native]);
 
-  // Indoor Phạm Văn Đồng Hanoi demo loop using REAL bundled hanoi.mnav tiles
+  // Real-time 50 km/h (4 Hz) Phạm Văn Đồng demo loop using REAL bundled hanoi.mnav tiles
   useEffect(() => {
     if (!demoRunning) return;
-    const id = setInterval(() => {
-      const k = demoStepRef.current++;
-      const frac = (k % 60) / 60.0;
-      const lat = 21.0470 + frac * (21.0730 - 21.0470);
-      const lon = 105.7827 + frac * (105.7858 - 105.7827);
+    const lat0 = 21.04680;
+    const lon0 = 105.78270;
+    const lat1 = 21.07420;
+    const lon1 = 105.78590;
+    const [x0, y0] = latLonToUnits(lat0, lon0);
+    const [x1, y1] = latLonToUnits(lat1, lon1);
+    const cosLat = cosLat0Q15(21.06) / 32768.0;
+    const totalM = Math.max(10.0, Math.hypot(x1 - x0, y1 - y0) * 0.5 * cosLat);
+    const demoHdg = headingOfVec(x1 - x0, y1 - y0);
+    const demoGeom = new RouteGeometry(
+      9001,
+      [[x0, y0], [x1, y1]],
+      cosLat,
+      [{ sTurnM: Math.max(200.0, totalM - 120.0), type: MAN_RIGHT, exitOrMod: 0, street: 'CẦU THĂNG LONG' }],
+    );
+    routeRef.current = demoGeom;
+    navMachine.setRoute(demoGeom);
+    lastSentRouteStartRef.current = -1;
+    lastSentManKeyRef.current = '';
+    if (connectedRef.current) {
+      sendSlidingRouteChunk(demoGeom, 0, true);
+      sendActiveManeuvers(demoGeom, 0, true);
+    }
+
+    const speedMps = 50.0 / 3.6; // ~13.89 m/s (~3.47m per 250ms tick -> smooth 30fps DR)
+    let sM = 0.0;
+    let lastMs = Date.now();
+    const emitTick = (nowMs: number, curS: number) => {
+      const frac = Math.max(0.0, Math.min(1.0, curS / totalM));
       processFixAndStream({
-        tMs: Date.now(),
-        lat,
-        lon,
-        speedMps: 64.0 / 3.6,
-        courseDeg: 7.0,
+        tMs: nowMs,
+        lat: lat0 + frac * (lat1 - lat0),
+        lon: lon0 + frac * (lon1 - lon0),
+        speedMps,
+        courseDeg: demoHdg,
         courseAccDeg: 5.0,
         hAccM: 5.0,
         gpsOk: true,
       });
-    }, 500);
-    return () => clearInterval(id);
+    };
+
+    emitTick(lastMs, 0.0);
+    const id = setInterval(() => {
+      const now = Date.now();
+      const dtS = Math.min(0.5, Math.max(0.05, (now - lastMs) / 1000.0));
+      lastMs = now;
+      sM += speedMps * dtS;
+      if (sM >= totalM) {
+        sM = 0.0;
+        navMachine.setRoute(demoGeom);
+      }
+      emitTick(now, sM);
+    }, 250);
+
+    return () => {
+      clearInterval(id);
+      if (routeRef.current?.routeId === 9001) {
+        routeRef.current = null;
+        navMachine.route = null;
+        navMachine.snapped = false;
+        navMachine.offRoute = false;
+      }
+    };
   }, [demoRunning]);
 
   const switchLinkKind = (next: LinkKind) => {
@@ -615,7 +663,9 @@ export default function App() {
               style={[styles.btn, styles.btnGreen, { flex: 1 }, demoRunning && styles.btnWarn]}
               onPress={() => {
                 demoStepRef.current = 0;
-                setDemoRunning((v) => !v);
+                const next = !demoRunning;
+                demoRunningRef.current = next;
+                setDemoRunning(next);
               }}
             >
               <Text style={styles.btnTxt}>{demoRunning ? 'Dừng Demo HN' : 'Demo Phạm Văn Đồng'}</Text>

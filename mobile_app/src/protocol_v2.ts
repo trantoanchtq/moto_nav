@@ -80,8 +80,73 @@ export const MAN_ARRIVE = 14;
 export const EARTH_RADIUS_M = 6378137.0;
 export const MAX_MERCATOR_LAT = 85.05112878;
 
-const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder('utf-8', { fatal: true });
+function utf8Encode(str: string): Uint8Array {
+  const out: number[] = [];
+  for (let i = 0; i < str.length; i++) {
+    let cp = str.charCodeAt(i);
+    if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < str.length) {
+      const lo = str.charCodeAt(i + 1);
+      if (lo >= 0xdc00 && lo <= 0xdfff) {
+        cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00);
+        i++;
+      }
+    }
+    if (cp < 0x80) {
+      out.push(cp);
+    } else if (cp < 0x800) {
+      out.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+    } else if (cp < 0x10000) {
+      out.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+    } else {
+      out.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+    }
+  }
+  return new Uint8Array(out);
+}
+
+function utf8DecodeStrict(bytes: Uint8Array): string {
+  let out = '';
+  let i = 0;
+  while (i < bytes.length) {
+    const b0 = bytes[i++];
+    let cp = 0;
+    if (b0 < 0x80) {
+      cp = b0;
+    } else if ((b0 & 0xe0) === 0xc0) {
+      if (i >= bytes.length) throw new RangeError('Truncated UTF-8 2-byte sequence');
+      const b1 = bytes[i++];
+      if ((b1 & 0xc0) !== 0x80) throw new RangeError('Invalid UTF-8 continuation');
+      cp = ((b0 & 0x1f) << 6) | (b1 & 0x3f);
+      if (cp < 0x80) throw new RangeError('Overlong UTF-8 2-byte sequence');
+    } else if ((b0 & 0xf0) === 0xe0) {
+      if (i + 1 >= bytes.length) throw new RangeError('Truncated UTF-8 3-byte sequence');
+      const b1 = bytes[i++];
+      const b2 = bytes[i++];
+      if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80) throw new RangeError('Invalid UTF-8 continuation');
+      cp = ((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f);
+      if (cp < 0x800 || (cp >= 0xd800 && cp <= 0xdfff)) throw new RangeError('Invalid UTF-8 3-byte codepoint');
+    } else if ((b0 & 0xf8) === 0xf0) {
+      if (i + 2 >= bytes.length) throw new RangeError('Truncated UTF-8 4-byte sequence');
+      const b1 = bytes[i++];
+      const b2 = bytes[i++];
+      const b3 = bytes[i++];
+      if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80 || (b3 & 0xc0) !== 0x80) {
+        throw new RangeError('Invalid UTF-8 continuation');
+      }
+      cp = ((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f);
+      if (cp < 0x10000 || cp > 0x10ffff) throw new RangeError('Out-of-range UTF-8 4-byte codepoint');
+    } else {
+      throw new RangeError('Invalid UTF-8 lead byte');
+    }
+    if (cp <= 0xffff) {
+      out += String.fromCharCode(cp);
+    } else {
+      const u = cp - 0x10000;
+      out += String.fromCharCode(0xd800 + (u >> 10), 0xdc00 + (u & 0x3ff));
+    }
+  }
+  return out;
+}
 
 export interface HelloMsg {
   protoVer: number;
@@ -398,14 +463,14 @@ export function tileLocalCoord(coordU: number, tileIdx: number): number {
 }
 
 function encodeUtf8NfcLimited(text: string, maxBytes: number): Uint8Array {
-  let nfc = text.normalize('NFC');
-  let raw = textEncoder.encode(nfc);
+  let nfc = typeof text.normalize === 'function' ? text.normalize('NFC') : text;
+  let raw = utf8Encode(nfc);
   if (raw.length <= maxBytes) return raw;
   const cps = Array.from(nfc);
   while (cps.length > 0 && raw.length > maxBytes) {
     cps.pop();
     nfc = cps.join('');
-    raw = textEncoder.encode(nfc);
+    raw = utf8Encode(nfc);
   }
   return raw;
 }
@@ -457,7 +522,7 @@ export function decodeManeuver(body: Uint8Array): ManeuverMsg {
   const nextType = r.readU8();
   const nlen = r.readU8();
   if (nlen > 64 || r.remaining < nlen) throw new Error('Invalid MANEUVER name length');
-  const street = textDecoder.decode(r.readBytes(nlen));
+  const street = utf8DecodeStrict(r.readBytes(nlen));
   if (r.remaining !== 0) throw new Error('Trailing bytes in MANEUVER');
   return { routeId, sTurnDm, type, exitOrMod, sNextDm, nextType, street };
 }
@@ -662,7 +727,7 @@ export function decodeTileBody(body: Uint8Array): TileBody {
     const y = r.readU16();
     const llen = r.readU8();
     if (llen > 48 || r.remaining < llen) throw new Error('Invalid TILE label length');
-    const text = textDecoder.decode(r.readBytes(llen));
+    const text = utf8DecodeStrict(r.readBytes(llen));
     labels.push({ x, y, text });
   }
   if (r.remaining !== 0) throw new Error('Trailing bytes in TILE');
