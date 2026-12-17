@@ -12,6 +12,6 @@ Pod::Spec.new do |s|
   s.platforms      = { :ios => '15.1' }
   s.source         = { :git => '' }
   s.source_files   = '**/*.{h,m,mm,swift}'
-  s.frameworks     = 'CoreLocation', 'CoreBluetooth', 'Network', 'Compression'
+  s.frameworks     = 'CoreLocation', 'CoreBluetooth', 'Network'
   s.dependency     'ExpoModulesCore'
 end
