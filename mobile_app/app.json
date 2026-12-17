@@ -1,0 +1,25 @@
+{
+  "expo": {
+    "name": "MotoNav",
+    "slug": "motonav-v2",
+    "version": "2.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "newArchEnabled": false,
+    "ios": {
+      "bundleIdentifier": "vn.motonav.companion",
+      "supportsTablet": false,
+      "infoPlist": {
+        "UIBackgroundModes": ["location", "bluetooth-central"],
+        "NSLocationWhenInUseUsageDescription": "MotoNav cần GPS nền để bám hẻm Hà Nội và đếm khoảng cách tới điểm rẽ khi điện thoại trong túi.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "MotoNav cần GPS nền liên tục khi khóa màn hình để gửi vị trí và cảnh báo camera tới màn hình xe máy.",
+        "NSBluetoothAlwaysUsageDescription": "MotoNav dùng BLE kết nối và tự nối lại với bộ hiển thị ESP32 trên xe máy.",
+        "NSLocalNetworkUsageDescription": "MotoNav dùng TCP LAN để kiểm thử trực tiếp với giả lập sim_pc trên Windows."
+      },
+      "entitlements": {
+        "com.apple.developer.default-data-protection": "NSFileProtectionCompleteUntilFirstUserAuthentication"
+      }
+    },
+    "plugins": ["expo-dev-client"]
+  }
+}

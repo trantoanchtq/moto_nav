@@ -1,0 +1,24 @@
+# Build & toolchain caches
+build/
+firmware/.pio/
+mobile_app/node_modules/
+mobile_app/ios/
+mobile_app/android/
+mobile_app/.expo/
+mobile_app/dist/
+
+# Secrets / local env
+**/.env
+**/.env.local
+tools/.env
+
+# Python / OS noise
+**/__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+
+# Generated test outputs (keep small binary fixtures needed by CI tests)
+tests/out/*
+!tests/out/hcmc_demo.mnav
+!tests/out/signs_city.bin

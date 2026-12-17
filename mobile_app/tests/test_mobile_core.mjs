@@ -1,0 +1,573 @@
+#!/usr/bin/env node
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+  ACK_OK,
+  FRAME_HDR_SIZE,
+  FrameStreamDecoder,
+  LANE_DIR_RIGHT,
+  LANE_DIR_STRAIGHT,
+  LANE_FLAG_DIVIDER,
+  LANE_FORBID_MOTO,
+  LANE_RECOMMENDED,
+  MAN_LEFT,
+  MAN_RIGHT,
+  MAN_ROUNDABOUT,
+  MSG_ROUTE_CHUNK,
+  MSG_TILE,
+  SIGN_CAM_RED_LIGHT,
+  SIGN_ENTER_KDC,
+  SIGN_LIMIT_OVERSPEED,
+  SIGN_LIMIT_RESIDENTIAL,
+  SIGN_LIMIT_VERIFIED,
+  bytesToHex,
+  cosLat0Q15,
+  crc16Ccitt,
+  decodeAck,
+  decodeHello,
+  decodeLaneInfo,
+  decodeManeuver,
+  decodePose,
+  decodeRouteChunk,
+  decodeStatus,
+  decodeTelemetry,
+  decodeTileBody,
+  decodeTrafficSign,
+  decodeTripClock,
+  decodeViewCfg,
+  encodeAck,
+  encodeHello,
+  encodeLaneInfo,
+  encodeManeuver,
+  encodePose,
+  encodeRouteChunk,
+  encodeStatus,
+  encodeTelemetry,
+  encodeTileBody,
+  encodeTrafficSign,
+  encodeTripClock,
+  encodeViewCfg,
+  frameMessage,
+  hexToBytes,
+  latLonToUnits,
+  tileIndexOf,
+  tileLocalCoord,
+} from '../src/protocol_v2.ts';
+import {
+  HeadingSnapStateMachine,
+  RouteGeometry,
+  estimateToPoseMsg,
+} from '../src/nav_engine.ts';
+import {
+  decodePolyline5,
+  enrichVietnamInstruction,
+  parseGoongDirectionsResponse,
+  parseGoogleMapsUrl,
+  parseGoogleRoutesResponse,
+  toRouteGeometry,
+} from '../src/route_adapter.ts';
+import {
+  LaneDatabase,
+  TrafficSignTracker,
+  UserPinStore,
+} from '../src/signs_lanes.ts';
+import { MotoNavSession } from '../src/transport.ts';
+import { MnavNodeReader } from '../src/mnav_reader_node.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const MOBILE_DIR = path.resolve(__dirname, '..');
+const MOTO_NAV_DIR = path.resolve(MOBILE_DIR, '..');
+const UNIT_ONLY = process.argv.includes('--unit-only');
+
+let checks = 0;
+function check(cond, msg) {
+  checks += 1;
+  assert.ok(cond, msg);
+}
+
+function testGoldenParity() {
+  const goldenPath = path.join(MOTO_NAV_DIR, 'tests', 'golden_packets.json');
+  const golden = JSON.parse(fs.readFileSync(goldenPath, 'utf-8'));
+
+  // Standard CRC-16/CCITT-FALSE vector
+  const crcCheck = crc16Ccitt(Buffer.from('123456789', 'ascii'));
+  check(crcCheck === 0x29b1, `CRC16 mismatch: 0x${crcCheck.toString(16)}`);
+
+  // Projection & negative tile boundaries
+  const [vx, vy] = latLonToUnits(golden.vn_sample.lat, golden.vn_sample.lon);
+  check(vx === golden.vn_sample.x && vy === golden.vn_sample.y, 'VN unit projection mismatch');
+  check(tileIndexOf(vx) === golden.vn_sample.tx && tileIndexOf(vy) === golden.vn_sample.ty, 'VN tile index mismatch');
+  check(tileIndexOf(-513) === -2 && tileIndexOf(-1) === -1 && tileIndexOf(0) === 0 && tileIndexOf(512) === 1, 'tileIndexOf negatives failed');
+  check(tileLocalCoord(-1, -1) === 511, 'tileLocalCoord negative failed');
+
+  const codecs = {
+    hello: [decodeHello, encodeHello],
+    maneuver: [decodeManeuver, encodeManeuver],
+    maneuver_mtu20: [decodeManeuver, encodeManeuver, 16],
+    pose_vn: [decodePose, encodePose],
+    pose_neg: [decodePose, encodePose],
+    route_chunk: [decodeRouteChunk, encodeRouteChunk],
+    tile_vn: [decodeTileBody, encodeTileBody],
+    tile_neg: [decodeTileBody, encodeTileBody],
+    trip_clock: [decodeTripClock, encodeTripClock],
+    view_cfg: [decodeViewCfg, encodeViewCfg],
+    traffic_sign: [decodeTrafficSign, encodeTrafficSign],
+    lane_info: [decodeLaneInfo, encodeLaneInfo],
+    status: [decodeStatus, encodeStatus],
+    ack: [decodeAck, encodeAck],
+    telemetry: [decodeTelemetry, encodeTelemetry],
+  };
+
+  for (const [name, entry] of Object.entries(codecs)) {
+    const vec = golden[name];
+    assert.ok(vec, `Missing golden vector ${name}`);
+    const [decFn, encFn, maxFrag = 240] = entry;
+    const rawFrames = hexToBytes(vec.frames_hex);
+
+    // Byte-by-byte stream decode parity
+    const dec = new FrameStreamDecoder();
+    const out = [];
+    for (let i = 0; i < rawFrames.length; i++) {
+      out.push(...dec.feed(rawFrames.subarray(i, i + 1)));
+    }
+    check(out.length === 1, `${name}: expected 1 decoded message, got ${out.length}`);
+    check(out[0].status === ACK_OK, `${name}: decode status != ACK_OK`);
+    check(out[0].type === vec.type && out[0].seq === vec.seq, `${name}: header mismatch`);
+    check(bytesToHex(out[0].body) === vec.body_hex, `${name}: body_hex mismatch on stream decode`);
+
+    const obj = decFn(out[0].body);
+    const reBody = encFn(obj);
+    check(bytesToHex(reBody) === vec.body_hex, `${name}: re-encode body mismatch`);
+    const reFrames = frameMessage(vec.type, vec.seq, reBody, maxFrag);
+    check(bytesToHex(reFrames) === vec.frames_hex, `${name}: re-frame hex mismatch`);
+  }
+  console.log('[PASS] Golden packet parity (15/15 vectors C++ <-> Python <-> TS)');
+}
+
+function testNavStateMachine() {
+  const [cx, cy] = latLonToUnits(10.785, 106.705);
+  const cosLat = cosLat0Q15(10.785) / 32768.0;
+  const route = new RouteGeometry(
+    101,
+    [
+      [cx, cy - 300],
+      [cx, cy],
+      [cx, cy + 200],
+      [cx + 120, cy + 200],
+      [cx + 120, cy + 450],
+      [cx + 360, cy + 450],
+    ],
+    cosLat,
+    [
+      { sTurnM: 280.0, type: MAN_RIGHT, exitOrMod: 0, street: 'Hẻm 285/12 CMT8' },
+      { sTurnM: 520.0, type: MAN_ROUNDABOUT, exitOrMod: 2, street: 'ĐƯỜNG NGUYỄN HỮU CẢNH' },
+    ],
+  );
+
+  const sm = new HeadingSnapStateMachine(route);
+  // 1. Move along route -> MOVING & snapped
+  let t = 0.0;
+  for (let i = 0; i < 6; i++) {
+    const [sx, sy, hdg] = route.sampleAtS(i * 15.0);
+    const est = sm.step({
+      tS: t,
+      xU: Math.round(sx),
+      yU: Math.round(sy),
+      speedMps: 8.5,
+      courseDeg: hdg,
+      courseAccDeg: 8.0,
+      hAccM: 6.0,
+      gpsOk: true,
+    });
+    check(est.snapped && !est.offRoute, `Move step ${i} should snap cleanly`);
+    t += 0.5;
+  }
+
+  // 2. Red-light stop with wild jittering course -> MUST lock STOPPED and not trigger off-route
+  const [stopX, stopY] = route.sampleAtS(75.0);
+  let lockedHdg = null;
+  for (let k = 0; k < 6; k++) {
+    const est = sm.step({
+      tS: t,
+      xU: Math.round(stopX) + (k % 2),
+      yU: Math.round(stopY) - (k % 2),
+      speedMps: 0.3,
+      courseDeg: (k * 75) % 360,
+      courseAccDeg: 45.0,
+      hAccM: 9.0,
+      gpsOk: true,
+    });
+    if (k >= 2) {
+      check(est.stopped && !est.offRoute, 'Red light jitter should stay STOPPED');
+      if (lockedHdg === null) lockedHdg = est.headingDeg;
+      check(Math.abs(est.headingDeg - lockedHdg) < 0.01, 'STOPPED heading must stay locked');
+    }
+    t += 0.5;
+  }
+
+  // 3. Advance to approach turn at (cx+120, cy+450) where route turns East (90 deg),
+  //    then rider misses turn and continues North (0 deg) onto parallel alley at cx+142.
+  for (let s = 90.0; s <= 355.0; s += 20.0) {
+    const [sx, sy, hdg] = route.sampleAtS(s);
+    const est = sm.step({
+      tS: t,
+      xU: Math.round(sx),
+      yU: Math.round(sy),
+      speedMps: 6.0,
+      courseDeg: hdg,
+      courseAccDeg: 8.0,
+      hAccM: 6.0,
+      gpsOk: true,
+    });
+    check(!est.offRoute, `On-route step at s=${s} must not trigger offRoute`);
+    t += 0.5;
+  }
+  let rerouteCount = 0;
+  for (let k = 0; k < 6; k++) {
+    const est = sm.step({
+      tS: t,
+      xU: cx + 142,
+      yU: cy + 465 + k * 14,
+      speedMps: 6.0,
+      courseDeg: 0.0,
+      courseAccDeg: 10.0,
+      hAccM: 6.0,
+      gpsOk: true,
+    });
+    if (est.rerouteTriggered) rerouteCount += 1;
+    t += 0.5;
+  }
+  check(sm.offRoute, 'Parallel alley divergence must trigger offRoute');
+  check(rerouteCount === 1, `Expected single reroute trigger, got ${rerouteCount}`);
+
+  // 4. GPS loss
+  const lost = sm.step({
+    tS: t,
+    xU: cx + 142,
+    yU: cy + 520,
+    speedMps: 7.0,
+    courseDeg: -1,
+    courseAccDeg: 99,
+    hAccM: 99,
+    gpsOk: false,
+  });
+  check(!lost.gpsOk && lost.speedMps === 0, 'GPS loss should report gpsOk=false & speed=0');
+  console.log('[PASS] Section 4.3 Heading/Snap/Off-Route TS state machine');
+}
+
+function testRouteAdapter() {
+  // Exact destination !3d!4d must beat viewport @lat,lng!
+  const url1 =
+    'https://www.google.com/maps/place/H%E1%BA%BBm+285+CMT8/@10.77000,106.67000,15z/data=!4m6!3m5!1s0x0:0x0!8m2!3d10.77981!4d106.67822!16s';
+  const p1 = parseGoogleMapsUrl(url1);
+  check(
+    p1.kind === 'exact_pin' &&
+      !p1.needsUserConfirm &&
+      Math.abs(p1.lat - 10.77981) < 1e-6 &&
+      Math.abs(p1.lon - 106.67822) < 1e-6,
+    '!3d!4d destination pin priority failed',
+  );
+
+  // Viewport-only URL must ask confirmation
+  const p2 = parseGoogleMapsUrl('https://www.google.com/maps/@21.0285,105.8542,16z');
+  check(p2.kind === 'viewport_only' && p2.needsUserConfirm, 'Viewport @ fallback must require confirm');
+
+  // Polyline5 + enrichment
+  const enr1 = enrichVietnamInstruction('Vào vòng xoay đi theo lối ra thứ 2 vào Ngõ 165 Cầu Giấy');
+  check(enr1.roundaboutExit === 2 && enr1.isAlley, 'Vietnam instruction enrichment failed');
+
+  const samplePts = decodePolyline5('_p~iF~ps|U_ulLnnqC_mqNvxq`@');
+  check(samplePts.length === 3 && Math.abs(samplePts[0][0] - 38.5) < 1e-4, 'Polyline5 decode failed');
+
+  // Goong & Google fixtures
+  const goongNorm = parseGoongDirectionsResponse({
+    routes: [
+      {
+        overview_polyline: { points: '_p~iF~ps|U_ulLnnqC_mqNvxq`@' },
+        legs: [
+          {
+            distance: { value: 1450 },
+            duration: { value: 240 },
+            steps: [
+              { html_instructions: 'Rẽ phải vào <b>Hẻm 285 CMT8</b>', distance: { value: 450 }, maneuver: 'turn-right' },
+              { html_instructions: 'Đi theo lối ra thứ 2', distance: { value: 1000 }, maneuver: 'roundabout-right' },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  check(goongNorm.provider === 'goong' && goongNorm.alleySteps === 1 && goongNorm.roundaboutSteps === 1, 'Goong parse failed');
+
+  const googleNorm = parseGoogleRoutesResponse({
+    routes: [
+      {
+        distanceMeters: 1500,
+        duration: '250s',
+        polyline: { encodedPolyline: '_p~iF~ps|U_ulLnnqC_mqNvxq`@' },
+        legs: [
+          {
+            steps: [
+              { distanceMeters: 500, navigationInstruction: { instructions: 'Rẽ trái vào Ngõ 68 Xuân Thủy', maneuver: 'TURN_LEFT' } },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  check(googleNorm.provider === 'google' && googleNorm.alleySteps === 1 && googleNorm.durationS === 250, 'Google parse failed');
+  const geom = toRouteGeometry(9, goongNorm);
+  check(geom.maneuvers.length === 2 && geom.maneuvers[1].exitOrMod === 2, 'toRouteGeometry maneuver mapping failed');
+  console.log('[PASS] RouteAdapter & Google Maps !3d!4d link parser');
+}
+
+function testOfflineDataAndTransport() {
+  const mnav = new MnavNodeReader(path.join(MOTO_NAV_DIR, 'tests', 'out', 'hcmc_demo.mnav'));
+  check(mnav.tileCount >= 9, `Expected >= 9 tiles in hcmc_demo.mnav, got ${mnav.tileCount}`);
+  const vnTileBytes = mnav.getTile(46399, 4717);
+  check(vnTileBytes !== null && vnTileBytes.length > 10, 'Failed to read HCMC tile (46399, 4717)');
+  const decodedTile = decodeTileBody(vnTileBytes);
+  check(decodedTile.tx === 46399 && decodedTile.ty === 4717 && decodedTile.polylines.length > 0, 'Decoded tile empty');
+
+  // Hanoi + demo lanes
+  const laneDb = new LaneDatabase();
+  laneDb.loadJson(JSON.parse(fs.readFileSync(path.join(MOTO_NAV_DIR, 'data', 'hanoi_lanes.json'), 'utf-8')));
+  const [hx, hy] = latLonToUnits(21.055, 105.7836); // Pham Van Dong NB template
+  const hanoiLanes = laneDb.match(hx, hy, 7);
+  check(hanoiLanes !== null && hanoiLanes.lanes.length === 4 && (hanoiLanes.lanes[0] & LANE_FORBID_MOTO) !== 0, 'Hanoi lane match failed');
+
+  // Signs binary + extra JSON
+  const tracker = new TrafficSignTracker();
+  tracker.loadMnsg(fs.readFileSync(path.join(MOTO_NAV_DIR, 'tests', 'out', 'signs_city.bin')));
+
+  const [cx, cy] = latLonToUnits(10.785, 106.705);
+  const route = new RouteGeometry(1, [[cx, cy - 360], [cx, cy + 200]], cosLat0Q15(10.785) / 32768.0);
+  const overspeedMsg = tracker.evaluate(cx, cy - 220, 0.0, 58.0 / 3.6, route, 70.0, true);
+  check(
+    overspeedMsg.speedLimitKmh === 50 &&
+      (overspeedMsg.limitFlags & SIGN_LIMIT_OVERSPEED) !== 0 &&
+      overspeedMsg.alerts.some((a) => a.signType === SIGN_CAM_RED_LIGHT),
+    'Overspeed / camera alert evaluation failed',
+  );
+
+  // Unknown road outside any zone -> speedLimitKmh === 0 (never guess!)
+  const unknownMsg = tracker.evaluate(cx + 5000, cy + 5000, 0.0, 45.0 / 3.6, null, null, false);
+  check(unknownMsg.speedLimitKmh === 0 && unknownMsg.alerts.length === 0, 'Unknown road must report speedLimitKmh=0');
+
+  // 1-tap UserPinStore
+  const pins = new UserPinStore();
+  pins.addSignPin(SIGN_CAM_RED_LIGHT, 0, 21.055, 105.7836, 7, 'Ngã tư Cổ Nhuế');
+  const pinJson = JSON.parse(pins.exportExtraSignsJson());
+  check(pinJson.alerts.length === 1 && pinJson.alerts[0].sign_type === SIGN_CAM_RED_LIGHT, 'UserPinStore export failed');
+
+  // Transport priority + pose coalescing + cache_epoch + retry
+  const written = [];
+  let allowWrite = false;
+  const mockLink = {
+    name: 'mock',
+    isConnected: () => true,
+    maxWriteLen: () => 244,
+    canSendWriteWithoutResponse: () => allowWrite,
+    write: (b) => written.push(b),
+  };
+  let epochResets = 0;
+  let retryFailed = 0;
+  const sess = new MotoNavSession(mockLink, {
+    onStatus: (_s, chg) => { if (chg) epochResets += 1; },
+    onReliableFailed: () => { retryFailed += 1; },
+  });
+  sess.sendRawTile(46399, 4717, vnTileBytes, false, 100);
+  sess.sendPose({ tMs: 1, x: cx, y: cy, sDm: 0, headingCdeg: 0, speedCmps: 500, yawDdps: 0, hAccM: 5, flags: 1 });
+  sess.sendPose({ tMs: 2, x: cx, y: cy + 5, sDm: 10, headingCdeg: 0, speedCmps: 550, yawDdps: 0, hAccM: 5, flags: 1 });
+  allowWrite = true;
+  sess.flush();
+  // First written frame must be coalesced POSE (0x02), followed by fragmented TILE (0x04)
+  check(written[0][0] === 0x02 && written[1][0] === 0x04, 'POSE must preempt TILE and coalesce');
+  const poseFramesWritten = written.filter((f) => f[0] === 0x02).length;
+  check(poseFramesWritten === 1, `Expected 1 coalesced POSE frame, got ${poseFramesWritten}`);
+
+  // Cache epoch reset clears sentTiles
+  const status1 = frameMessage(0x81, 1, encodeStatus({ protoVer: 2, hw: 1, w: 240, h: 320, caps: 0, tileSlots: 9, tileSlotBytes: 4096, routeCap: 768, cacheEpoch: 0x1111 }));
+  const status2 = frameMessage(0x81, 2, encodeStatus({ protoVer: 2, hw: 1, w: 240, h: 320, caps: 0, tileSlots: 9, tileSlotBytes: 4096, routeCap: 768, cacheEpoch: 0x2222 }));
+  sess.onRxBytes(status1);
+  sess.sendRawTile(1, 2, hexToBytes('01000000020000000000'), false, 200);
+  check(sess.hasTileSent(1, 2), 'sentTiles should remember sent tile');
+  sess.onRxBytes(status2);
+  check(epochResets === 1 && !sess.hasTileSent(1, 2), 'New cache_epoch must invalidate sentTiles');
+
+  // Un-ACKed retry up to 3 attempts
+  sess.poll(800);
+  sess.poll(1400);
+  sess.poll(2000);
+  sess.poll(2600);
+  check(sess.retriesIssued >= 3 && retryFailed >= 1, 'Expected 3x 500ms retries then failure callback');
+  console.log('[PASS] Offline .mnav/signs/lanes/pins & MotoNavSession queue/retry/epoch');
+}
+
+async function testLiveSimPcE2E() {
+  const simExe = path.join(MOTO_NAV_DIR, 'build', 'sim_pc.exe');
+  if (!fs.existsSync(simExe)) {
+    throw new Error(`Missing sim_pc.exe at ${simExe}`);
+  }
+  const shotsDir = path.join(MOTO_NAV_DIR, 'tests', 'out', 'frames_ts_e2e');
+  fs.rmSync(shotsDir, { recursive: true, force: true });
+  fs.mkdirSync(shotsDir, { recursive: true });
+
+  const port = 9022;
+  const simProc = spawn(
+    simExe,
+    [
+      '--headless',
+      '--exit-on-disconnect',
+      '--port',
+      String(port),
+      '--screenshot-dir',
+      shotsDir,
+      '--max-seconds',
+      '15',
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+
+  let stdout = '';
+  let stderr = '';
+  simProc.stdout.on('data', (d) => { stdout += d.toString(); });
+  simProc.stderr.on('data', (d) => { stderr += d.toString(); });
+
+  // Wait until sim_pc binds TCP port
+  const sock = await new Promise((resolve, reject) => {
+    const start = Date.now();
+    const tryConnect = () => {
+      const s = net.createConnection({ host: '127.0.0.1', port }, () => resolve(s));
+      s.on('error', () => {
+        s.destroy();
+        if (Date.now() - start > 4000) reject(new Error('Timed out connecting to sim_pc'));
+        else setTimeout(tryConnect, 60);
+      });
+    };
+    tryConnect();
+  });
+
+  const acks = [];
+  let statusRx = null;
+  const link = {
+    name: 'TCP',
+    isConnected: () => !sock.destroyed,
+    maxWriteLen: () => 244,
+    canSendWriteWithoutResponse: () => !sock.destroyed,
+    write: (bytes) => sock.write(bytes),
+  };
+  const sess = new MotoNavSession(link, {
+    onStatus: (s) => { statusRx = s; },
+    onAck: (a) => { acks.push(a); },
+  });
+  sock.on('data', (chunk) => sess.onRxBytes(new Uint8Array(chunk)));
+
+  const mnav = new MnavNodeReader(path.join(MOTO_NAV_DIR, 'tests', 'out', 'hcmc_demo.mnav'));
+  const tracker = new TrafficSignTracker();
+  tracker.loadMnsg(fs.readFileSync(path.join(MOTO_NAV_DIR, 'tests', 'out', 'signs_city.bin')));
+  const [cx, cy] = latLonToUnits(10.785, 106.705);
+  const cosQ15 = cosLat0Q15(10.785);
+  const route = new RouteGeometry(
+    201,
+    [[cx, cy - 360], [cx, cy], [cx, cy + 200], [cx + 120, cy + 200], [cx + 120, cy + 450]],
+    cosQ15 / 32768.0,
+    [{ sTurnM: 280.0, type: MAN_RIGHT, exitOrMod: 0, street: 'ĐƯỜNG NGUYỄN HỮU CẢNH' }],
+  );
+
+  sess.sendHello({
+    protoVer: 2,
+    flags: 0x01,
+    cosLat0Q15: cosQ15,
+    phoneMonotonicMs: 1000,
+    datasetVer: mnav.datasetVer,
+  });
+  sess.sendRouteChunk({ routeId: 201, s0Dm: 0, pts: route.ptsU });
+  for (const [tx, ty] of route.tilesAlongCorridor(100, 600, 200)) {
+    const rawTile = mnav.getTile(tx, ty);
+    if (rawTile) sess.sendRawTile(tx, ty, rawTile);
+  }
+  sess.sendManeuver({
+    routeId: 201,
+    sTurnDm: 2800,
+    type: MAN_RIGHT,
+    exitOrMod: 0,
+    sNextDm: 4200,
+    nextType: MAN_LEFT,
+    street: 'ĐƯỜNG NGUYỄN HỮU CẢNH',
+  });
+  sess.sendLaneInfo({
+    lanes: [
+      LANE_DIR_STRAIGHT | LANE_FORBID_MOTO,
+      LANE_DIR_STRAIGHT | LANE_FORBID_MOTO,
+      LANE_DIR_STRAIGHT | LANE_RECOMMENDED,
+      LANE_DIR_STRAIGHT | LANE_DIR_RIGHT | LANE_RECOMMENDED,
+    ],
+    flags: LANE_FLAG_DIVIDER,
+    distM: 0,
+  });
+  sess.sendTripClock({ remDistM: 1450, etaMin: 6, nowMin: 9 * 60 + 45, phoneBat: 86, screenMode: 1 });
+
+  const sm = new HeadingSnapStateMachine(route);
+  for (let i = 0; i < 16; i++) {
+    const s = i * 16.0;
+    const [sx, sy, hdg] = route.sampleAtS(s);
+    const speedMps = 58.0 / 3.6;
+    const est = sm.step({
+      tS: i * 0.25,
+      xU: Math.round(sx),
+      yU: Math.round(sy),
+      speedMps,
+      courseDeg: hdg,
+      courseAccDeg: 8.0,
+      hAccM: 5.0,
+      gpsOk: true,
+    });
+    if (i === 8) {
+      sess.sendViewCfg({ zoomMode: 0, theme: 1, brightness: 100, rotation: 0 });
+    }
+    sess.sendPose(estimateToPoseMsg(est, i * 250, 0, 5, true, false));
+    sess.sendTrafficSign(tracker.evaluate(est.xU, est.yU, est.headingDeg, speedMps, route, est.sM, est.snapped));
+    await new Promise((r) => setTimeout(r, 80));
+  }
+
+  await new Promise((r) => setTimeout(r, 250));
+  check(statusRx !== null && statusRx.protoVer === 2, 'Did not receive 0x81 STATUS from sim_pc.exe');
+  const routeAcks = acks.filter((a) => a.type === MSG_ROUTE_CHUNK && a.status === ACK_OK);
+  const tileAcks = acks.filter((a) => a.type === MSG_TILE && a.status === ACK_OK);
+  check(routeAcks.length >= 1, 'Expected ACK_OK for ROUTE_CHUNK from sim_pc.exe');
+  check(tileAcks.length >= 4, `Expected >= 4 ACK_OK for TILEs from sim_pc.exe, got ${tileAcks.length}`);
+  check(sess.pendingCount() === 0, `Expected 0 pending un-ACKed messages, got ${sess.pendingCount()}`);
+
+  sock.end();
+  const exitCode = await new Promise((resolve) => simProc.on('close', resolve));
+  check(exitCode === 0, `sim_pc.exe exited with ${exitCode}: ${stderr}`);
+  check(/rx_err=0/.test(stdout) && /dropped=0/.test(stdout), `Unexpected sim_pc summary: ${stdout}`);
+  const pngs = fs.readdirSync(shotsDir).filter((f) => f.endsWith('.png'));
+  check(pngs.length >= 2, `Expected >= 2 PNG captures from TS E2E, got ${pngs.length}`);
+  console.log(
+    `[PASS] Live TypeScript -> sim_pc.exe TCP E2E (tileAcks=${tileAcks.length}, routeAcks=${routeAcks.length}, pngs=${pngs.length}, summary=${stdout.trim().split('\n').pop()})`,
+  );
+}
+
+async function main() {
+  testGoldenParity();
+  testNavStateMachine();
+  testRouteAdapter();
+  testOfflineDataAndTransport();
+  if (!UNIT_ONLY) {
+    await testLiveSimPcE2E();
+  }
+  console.log(`ALL MOBILE_APP CHECKS PASSED (${checks} assertions)`);
+}
+
+main().catch((err) => {
+  console.error('TEST FAILED:', err);
+  process.exit(1);
+});

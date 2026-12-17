@@ -1,0 +1,101 @@
+name: Build MotoNav iOS Dev Client (.ipa)
+
+on:
+  workflow_dispatch:
+    inputs:
+      configuration:
+        description: Xcode build configuration
+        required: false
+        default: Release
+        type: choice
+        options:
+          - Release
+          - Debug
+  push:
+    branches:
+      - main
+    paths:
+      - 'mobile_app/**'
+      - '.github/workflows/build-ios-dev-client.yml'
+
+jobs:
+  build_ios_ipa:
+    runs-on: macos-14
+    defaults:
+      run:
+        working-directory: mobile_app
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run pure TypeScript unit & binary fixture checks
+        run: node tests/test_mobile_core.mjs --unit-only
+
+      - name: Install JS dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Verify local MotoNavNative module autolinking
+        run: npx expo-modules-autolinking search --platform ios --json | grep -i MotoNavNative
+
+      - name: Expo Prebuild (iOS)
+        run: npx expo prebuild --platform ios --clean --non-interactive
+
+      - name: Disable Pod resource bundle signing in Podfile
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('ios/Podfile')
+          txt = p.read_text(encoding='utf-8')
+          snippet = """
+            installer.pods_project.targets.each do |target|
+              target.build_configurations.each do |config|
+                config.build_settings['CODE_SIGNING_ALLOWED'] = 'NO'
+              end
+            end
+          """
+          if "CODE_SIGNING_ALLOWED" not in txt and "post_install do |installer|" in txt:
+              txt = txt.replace("post_install do |installer|", "post_install do |installer|\n" + snippet, 1)
+              p.write_text(txt, encoding='utf-8')
+          PY
+
+      - name: Install CocoaPods
+        working-directory: mobile_app/ios
+        run: pod install --repo-update
+
+      - name: Archive unsigned .xcarchive (${{ inputs.configuration || 'Release' }})
+        working-directory: mobile_app/ios
+        run: |
+          set -o pipefail
+          CFG="${{ inputs.configuration || 'Release' }}"
+          WORKSPACE=$(ls -d *.xcworkspace | head -n 1)
+          SCHEME="${WORKSPACE%.xcworkspace}"
+          xcodebuild \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
+            -configuration "$CFG" \
+            -sdk iphoneos \
+            -archivePath "$PWD/build/MotoNav.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            EXPANDED_CODE_SIGN_IDENTITY="" \
+            archive
+
+      - name: Package unsigned .ipa
+        working-directory: mobile_app/ios
+        run: |
+          CFG="${{ inputs.configuration || 'Release' }}"
+          mkdir -p build/Payload
+          cp -R build/MotoNav.xcarchive/Products/Applications/*.app build/Payload/
+          cd build
+          zip -r "MotoNav-${CFG}-unsigned.ipa" Payload
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: motonav-ios-unsigned-ipa
+          path: mobile_app/ios/build/MotoNav-*-unsigned.ipa

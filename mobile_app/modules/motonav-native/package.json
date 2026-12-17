@@ -1,0 +1,7 @@
+{
+  "name": "motonav-native",
+  "version": "2.1.0",
+  "description": "Local Expo native module for MotoNav v2.1 iOS",
+  "main": "index.ts",
+  "private": true
+}

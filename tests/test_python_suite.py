@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""
+Python verification suite for MotoNav v2.1:
+1. Golden packet parity (encode/decode/fragmentation/CRC16)
+2. Offline .osm.pbf binary parser + exact 0..512 clip + .mnav mmap roundtrip
+3. Section 4.3 Heading/Snap/Off-route state machine across all hard Vietnam scenarios
+4. Routing benchmark HTML generator (--sample)
+"""
+
+import json
+import struct
+import sys
+import tempfile
+import zlib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+
+import bench_routing
+import build_tiles
+import phone_sim
+import protocol_v2
+
+
+def _pb_varint(v: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = v & 0x7F
+        v >>= 7
+        if v:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            break
+    return bytes(out)
+
+
+def _pb_svarint(v: int) -> bytes:
+    return _pb_varint((v << 1) ^ (v >> 63))
+
+
+def _pb_bytes(fn: int, data: bytes) -> bytes:
+    return _pb_varint((fn << 3) | 2) + _pb_varint(len(data)) + data
+
+
+def _pb_packed_svarint(fn: int, vals: list[int]) -> bytes:
+    body = b"".join(_pb_svarint(v) for v in vals)
+    return _pb_bytes(fn, body)
+
+
+def _pb_packed_uvarint(fn: int, vals: list[int]) -> bytes:
+    body = b"".join(_pb_varint(v) for v in vals)
+    return _pb_bytes(fn, body)
+
+
+def build_tiny_osm_pbf(path: Path) -> None:
+    # StringTable:
+    # [0]="", [1]="highway", [2]="residential", [3]="name", [4]="Hẻm 285/12",
+    # [5]="maxspeed", [6]="50", [7]="speed_camera", [8]="railway", [9]="level_crossing"
+    strs = [b"", b"highway", b"residential", b"name", "Hẻm 285/12".encode("utf-8"),
+            b"maxspeed", b"50", b"speed_camera", b"railway", b"level_crossing"]
+    st_pb = b"".join(_pb_bytes(1, s) for s in strs)
+
+    # DenseNodes (3 nodes; node 1 has highway=speed_camera, node 2 has railway=level_crossing)
+    pts = [(10.7840, 106.7040), (10.7850, 106.7050), (10.7865, 106.7068)]
+    ids = [100, 1, 1]
+    lats = []
+    lons = []
+    prev_la, prev_lo = 0, 0
+    for la, lo in pts:
+        qla = int(round(la * 1e7))
+        qlo = int(round(lo * 1e7))
+        lats.append(qla - prev_la)
+        lons.append(qlo - prev_lo)
+        prev_la, prev_lo = qla, qlo
+    keys_vals = [0, 1, 7, 0, 8, 9, 0]
+    dn_pb = _pb_packed_svarint(1, ids) + _pb_packed_svarint(8, lats) + _pb_packed_svarint(9, lons) + _pb_packed_uvarint(10, keys_vals)
+
+    # Way id=500, keys=[1,3,5], vals=[2,4,6], refs=[100, +1, +1]
+    way_pb = (
+        _pb_varint((1 << 3) | 0) + _pb_varint(500)
+        + _pb_packed_uvarint(2, [1, 3, 5])
+        + _pb_packed_uvarint(3, [2, 4, 6])
+        + _pb_packed_svarint(8, [100, 1, 1])
+    )
+    pg_nodes = _pb_bytes(2, dn_pb)
+    pg_ways = _pb_bytes(3, way_pb)
+    pblk = _pb_bytes(1, st_pb) + _pb_bytes(2, pg_nodes) + _pb_bytes(2, pg_ways)
+
+    zblk = zlib.compress(pblk)
+    blob = _pb_varint((2 << 3) | 0) + _pb_varint(len(pblk)) + _pb_bytes(3, zblk)
+    hdr = _pb_bytes(1, b"OSMData") + _pb_varint((3 << 3) | 0) + _pb_varint(len(blob))
+    path.write_bytes(struct.pack(">I", len(hdr)) + hdr + blob)
+
+
+def test_golden_packets():
+    assert protocol_v2.crc16_ccitt(b"123456789") == 0x29B1
+    golden_path = ROOT / "tests" / "golden_packets.json"
+    data = json.loads(golden_path.read_text(encoding="utf-8"))
+    dec = protocol_v2.FrameStreamDecoder()
+    for name, item in data.items():
+        if name == "vn_sample":
+            continue
+        frames = bytes.fromhex(item["frames_hex"])
+        body_exp = bytes.fromhex(item["body_hex"])
+        out = dec.feed(frames)
+        assert len(out) == 1, f"{name} produced {len(out)} msgs"
+        mtype, seq, body, status = out[0]
+        assert status == protocol_v2.ACK_OK
+        assert mtype == item["type"]
+        assert seq == item["seq"]
+        assert body == body_exp
+
+
+def test_pbf_and_mnav_roundtrip():
+    with tempfile.TemporaryDirectory() as td:
+        tdp = Path(td)
+        pbf = tdp / "test.osm.pbf"
+        mnav = tdp / "test.mnav"
+        build_tiny_osm_pbf(pbf)
+        ways = build_tiles.build_from_pbf(pbf)
+        assert len(ways) == 1 and ways[0]["name"] == "Hẻm 285/12"
+        tiles = build_tiles.clip_and_encode_tiles(ways)
+        assert len(tiles) >= 2  # crossed tile boundary cleanly
+        for (tx, ty), body in tiles.items():
+            dtx, dty, polys, _ = protocol_v2.decode_tile_body(body)
+            assert (dtx, dty) == (tx, ty)
+            for pl in polys:
+                for x, y in pl.pts:
+                    assert 0 <= x <= 512 and 0 <= y <= 512
+        build_tiles.write_mnav(mnav, tiles)
+        reader = build_tiles.MnavReader(mnav)
+        for k, raw in tiles.items():
+            assert reader.get_tile(*k) == raw
+        assert reader.get_tile(-99999, -99999) is None
+        reader.close()
+
+        # Verify OSM sign extraction + --extra-signs CSV/JSON merge + signs_city.bin roundtrip
+        zones, alerts = build_tiles.build_signs_from_pbf(pbf)
+        assert len(zones) == 2 and zones[0]["limit"] == 50
+        assert len(alerts) == 2
+        assert {a["sign_type"] for a in alerts} == {protocol_v2.SIGN_CAM_SPEED, protocol_v2.SIGN_RAILWAY}
+        csv_p = tdp / "extra.csv"
+        csv_p.write_text("sign_type,lat,lon,heading_deg,value,name\n1,10.7852,106.7052,0,0,Cam den do\n", encoding="utf-8")
+        ez, ea = build_tiles.load_extra_signs(csv_p)
+        zones.extend(ez)
+        alerts.extend(ea)
+        signs_bin = tdp / "signs_city.bin"
+        build_tiles.write_signs_bin(signs_bin, zones, alerts)
+        sr = build_tiles.SignsReader(signs_bin)
+        assert len(sr.speed_zones) == 2 and len(sr.alerts) == 3
+
+
+def test_phone_sim_scenarios():
+    # 1. Red light: enters STOPPED & ignores noisy GPS jitter
+    r1, _, f1 = phone_sim.build_scenario_fixes("red_light")
+    sm1 = phone_sim.HeadingSnapStateMachine(r1)
+    ests1 = [sm1.step(fx) for fx, _ in f1]
+    assert any(e.stopped for e in ests1)
+    assert all(not e.off_route for e in ests1)
+
+    # 2. Narrow alley 8 km/h corner
+    r2, _, f2 = phone_sim.build_scenario_fixes("narrow_alley")
+    sm2 = phone_sim.HeadingSnapStateMachine(r2)
+    ests2 = [sm2.step(fx) for fx, _ in f2]
+    assert any(e.state == "SLOW" and e.snapped for e in ests2)
+    assert all(not e.off_route for e in ests2)
+
+    # 3. Roundabout
+    r3, _, f3 = phone_sim.build_scenario_fixes("roundabout")
+    sm3 = phone_sim.HeadingSnapStateMachine(r3)
+    ests3 = [sm3.step(fx) for fx, _ in f3]
+    assert all(e.snapped and not e.off_route for e in ests3)
+
+    # 4. Wrong parallel alley 10m apart -> MUST trigger off_route + reroute within ~2 fixes
+    r4, _, f4 = phone_sim.build_scenario_fixes("wrong_parallel_alley")
+    sm4 = phone_sim.HeadingSnapStateMachine(r4)
+    ests4 = [sm4.step(fx) for fx, _ in f4]
+    assert any(e.off_route and e.reroute_triggered for e in ests4)
+
+    # 5. GPS loss 5.5s -> gps_ok=False cleanly, no bogus reroute
+    r5, _, f5 = phone_sim.build_scenario_fixes("gps_loss_5s")
+    sm5 = phone_sim.HeadingSnapStateMachine(r5)
+    ests5 = [sm5.step(fx) for fx, _ in f5]
+    assert any(not e.gps_ok for e in ests5)
+    assert any(e.gps_ok for e in ests5[-3:])
+
+
+def test_bench_routing_sample():
+    out_html = ROOT / "tests" / "out" / "bench_report.html"
+    results = []
+    for item in bench_routing.VIETNAM_BENCH_ROUTES:
+        g, m = bench_routing.synthesize_sample_pair(item)
+        results.append({"id": item["id"], "city": item["city"], "name": item["name"], "goong": g.__dict__, "google": m.__dict__})
+    bench_routing.render_html_report(results, out_html, True)
+    txt = out_html.read_text(encoding="utf-8")
+    assert "Hẻm 285 CMT8" in txt and "Ngõ 210 Hoàng Quốc Việt" in txt
+
+
+def test_hanoi_lanes_matcher():
+    lanes_path = ROOT / "data" / "hanoi_lanes.json"
+    db = phone_sim.LaneDatabase(lanes_path)
+    assert len(db.segments) >= 6
+    # On Pham Van Dong northbound (4 lanes, 2 inner forbidden)
+    px, py = protocol_v2.latlon_to_units(21.0580, 105.7840)
+    m = db.match(px, py, 7.0)
+    assert m is not None
+    lanes, flags, dist_m = m
+    assert len(lanes) == 4 and dist_m == 0
+    assert (lanes[0] & protocol_v2.LANE_FORBID_MOTO) != 0
+    assert (lanes[1] & protocol_v2.LANE_FORBID_MOTO) != 0
+    assert (lanes[2] & protocol_v2.LANE_FORBID_MOTO) == 0
+    assert (flags & protocol_v2.LANE_FLAG_DIVIDER) != 0
+    # Opposite direction must NOT match
+    assert db.match(px, py, 187.0) is None
+
+
+def test_speed_camera_tracker():
+    zones, alerts = build_tiles.generate_demo_signs()
+    with tempfile.TemporaryDirectory() as td:
+        sb = Path(td) / "signs_city.bin"
+        build_tiles.write_signs_bin(sb, zones, alerts)
+        tracker = phone_sim.TrafficSignTracker(sb, None)
+        route, _, fixes = phone_sim.build_scenario_fixes("speed_camera")
+        sm = phone_sim.HeadingSnapStateMachine(route)
+        seen_overspeed = False
+        seen_cam = False
+        seen_hidden_after_pass = False
+        seen_limit_zero = False
+        for fx, _ in fixes:
+            est = sm.step(fx)
+            lim, fl, al = tracker.evaluate(est.x_u, est.y_u, est.heading_deg, est.speed_mps, route, est.s_m, est.snapped)
+            if lim == 50 and (fl & protocol_v2.SIGN_LIMIT_OVERSPEED):
+                seen_overspeed = True
+            if any(a[0] == protocol_v2.SIGN_CAM_RED_LIGHT for a in al):
+                seen_cam = True
+            elif seen_cam and est.s_m is not None and est.s_m > 225.0:
+                seen_hidden_after_pass = True
+            if lim == 0 and est.s_m is not None and est.s_m > 290.0:
+                seen_limit_zero = True
+        assert seen_overspeed and seen_cam and seen_hidden_after_pass and seen_limit_zero
+
+
+if __name__ == "__main__":
+    test_golden_packets()
+    test_pbf_and_mnav_roundtrip()
+    test_phone_sim_scenarios()
+    test_bench_routing_sample()
+    test_hanoi_lanes_matcher()
+    test_speed_camera_tracker()
+    print("MotoNav Python Test Suite: ALL PASSED")
