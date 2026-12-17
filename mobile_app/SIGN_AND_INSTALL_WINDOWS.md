@@ -1,6 +1,6 @@
 # Cài đặt & Phát triển MotoNav iOS từ Windows (Không cần máy Mac)
 
-Ứng dụng `moto_nav/mobile_app/` dùng **Expo Development Build + Native Module Swift mỏng** ([MotoNavNativeModule.swift](file:///f:/AI%20Coding/ev%20bike/moto_nav/mobile_app/modules/motonav-native/ios/MotoNavNativeModule.swift)) nên **chỉ cần build file `.ipa` đúng 1 lần trên GitHub Actions** (`macos-14` miễn phí), sau đó mọi sửa đổi TypeScript trên Windows sẽ **Hot Reload qua Wi-Fi trong ~1 giây**.
+Ứng dụng `moto_nav/mobile_app/` dùng **Expo Development Build + Native Module Swift mỏng** ([MotoNavNativeModule.swift](file:///f:/AI%20Coding/ev%20bike/moto_nav/mobile_app/modules/motonav-native/ios/MotoNavNativeModule.swift)) nên **chỉ cần build file `.ipa` đúng 1 lần trên GitHub Actions** (`macos-15` miễn phí), sau đó mọi sửa đổi TypeScript trên Windows sẽ **Hot Reload qua Wi-Fi trong ~1 giây**.
 
 ---
 
