@@ -348,8 +348,8 @@ function testOfflineDataAndTransport() {
   // Hanoi + demo lanes
   const laneDb = new LaneDatabase();
   laneDb.loadJson(JSON.parse(fs.readFileSync(path.join(MOTO_NAV_DIR, 'data', 'hanoi_lanes.json'), 'utf-8')));
-  const [hx, hy] = latLonToUnits(21.055, 105.7836); // Pham Van Dong NB template
-  const hanoiLanes = laneDb.match(hx, hy, 7);
+  const [hx, hy] = latLonToUnits(21.0550, 105.7823); // Real Pham Van Dong NB centerline
+  const hanoiLanes = laneDb.match(hx, hy, 8);
   check(hanoiLanes !== null && hanoiLanes.lanes.length === 4 && (hanoiLanes.lanes[0] & LANE_FORBID_MOTO) !== 0, 'Hanoi lane match failed');
 
   // Signs binary + extra JSON
@@ -748,56 +748,73 @@ async function testRealHanoiSimPcE2E() {
   const laneDb = new LaneDatabase();
   laneDb.loadJson(JSON.parse(fs.readFileSync(path.join(MOTO_NAV_DIR, 'data', 'hanoi_lanes.json'), 'utf-8')));
 
-  const [p0x, p0y] = latLonToUnits(21.0470, 105.7827);
-  const [p1x, p1y] = latLonToUnits(21.0730, 105.7858);
-  const cosQ15 = cosLat0Q15(21.055);
+  const pvdChain = [
+    [21.04624, 105.78145], [21.04690, 105.78149], [21.04745, 105.78154],
+    [21.04872, 105.78164], [21.04932, 105.78168], [21.05473, 105.78225],
+    [21.05871, 105.78322], [21.05895, 105.78322], [21.06019, 105.78355],
+    [21.06434, 105.78463], [21.06661, 105.78516], [21.06768, 105.78537],
+    [21.06831, 105.78545], [21.06848, 105.78546], [21.06905, 105.78549],
+    [21.06951, 105.78550], [21.07521, 105.78598], [21.07665, 105.78647],
+    [21.07913, 105.78812], [21.07996, 105.78845],
+  ];
+  const ptsU = pvdChain.map(([la, lo]) => latLonToUnits(la, lo));
+  const cosQ15 = cosLat0Q15(21.06);
   const route = new RouteGeometry(
     301,
-    [[p0x, p0y], [p1x, p1y]],
+    ptsU,
     cosQ15 / 32768.0,
-    [{ sTurnM: 1200.0, type: MAN_RIGHT, exitOrMod: 0, street: 'PHẠM VĂN ĐỒNG' }],
+    [{ sTurnM: 3650.0, type: MAN_RIGHT, exitOrMod: 0, street: 'CẦU THĂNG LONG' }],
   );
 
   sess.sendHello({ protoVer: 2, flags: 0x01, cosLat0Q15: cosQ15, phoneMonotonicMs: 1000, datasetVer: reader.datasetVer });
-  sess.sendTripClock({ remDistM: 2800, etaMin: 5, nowMin: 17 * 60 + 30, phoneBat: 92, screenMode: 1 });
+  sess.sendTripClock({ remDistM: 3800, etaMin: 6, nowMin: 17 * 60 + 30, phoneBat: 92, screenMode: 1 });
   sess.sendRouteChunk({ routeId: 301, s0Dm: 0, pts: route.ptsU });
-  sess.sendManeuver({ routeId: 301, sTurnDm: 12000, type: MAN_RIGHT, exitOrMod: 0, sNextDm: 0, nextType: 0, street: 'PHẠM VĂN ĐỒNG' });
+  sess.sendManeuver({ routeId: 301, sTurnDm: 36500, type: MAN_RIGHT, exitOrMod: 0, sNextDm: 0, nextType: 0, street: 'CẦU THĂNG LONG' });
 
   const sm = new HeadingSnapStateMachine(route);
-  for (let i = 0; i < 14; i++) {
-    const frac = i / 14.0;
-    const lat = 21.0470 + frac * (21.0730 - 21.0470);
-    const lon = 105.7827 + frac * (105.7858 - 105.7827);
-    const [xu, yu] = latLonToUnits(lat, lon);
-    const est = sm.step({ tS: i * 0.4, xU: xu, yU: yu, speedMps: 60 / 3.6, courseDeg: 7.0, courseAccDeg: 5.0, hAccM: 5.0, gpsOk: true });
-    if (i === 7) sess.sendViewCfg({ zoomMode: 0, theme: 1, brightness: 100, rotation: 0 });
+  const offsets = [[0, 0], [0, 1], [0, -1], [-1, 0], [1, 0], [-1, 1], [1, 1], [-1, -1], [1, -1]];
+  // Traverse ~2.2 km across >8 tile rows using strict 3x3 window pruning to prove zero 10s black void
+  for (let step = 0; step < 30; step++) {
+    const curS = Math.min(route.totalM - 50, step * 75.0);
+    const [sx, sy, hdg] = route.sampleAtS(curS);
+    const est = sm.step({
+      tS: step * 5.4,
+      xU: Math.round(sx),
+      yU: Math.round(sy),
+      speedMps: 50 / 3.6,
+      courseDeg: hdg,
+      courseAccDeg: 5.0,
+      hAccM: 5.0,
+      gpsOk: true,
+    });
+    check(est.snapped && !est.offRoute, `Real PVD step ${step} lost snap or went off-route`);
+    if (step === 15) sess.sendViewCfg({ zoomMode: 0, theme: 1, brightness: 100, rotation: 0 });
+    sess.sendPose(estimateToPoseMsg(est, step * 500, 0, 5, true, false));
     const txc = tileIndexOf(est.xU);
     const tyc = tileIndexOf(est.yU);
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dy = -1; dy <= 1; dy++) {
-        if (!sess.hasTileSent(txc + dx, tyc + dy)) {
-          const raw = reader.getTile(txc + dx, tyc + dy);
-          if (raw) sess.sendRawTile(txc + dx, tyc + dy, raw, false, i * 400);
-        }
+    sess.pruneSentTilesOutside(txc, tyc, 1);
+    for (const [dx, dy] of offsets) {
+      if (!sess.hasTileSent(txc + dx, tyc + dy)) {
+        const raw = reader.getTile(txc + dx, tyc + dy);
+        if (raw) sess.sendRawTile(txc + dx, tyc + dy, raw, false, step * 500);
       }
     }
-    sess.sendPose(estimateToPoseMsg(est, i * 400, 0, 5, true, false));
     const ln = laneDb.match(est.xU, est.yU, est.headingDeg);
     if (ln) sess.sendLaneInfo(ln);
     sess.sendTrafficSign(tracker.evaluate(est.xU, est.yU, est.headingDeg, est.speedMps, route, est.sM, est.snapped));
-    await new Promise((r) => setTimeout(r, 70));
+    await new Promise((r) => setTimeout(r, 60));
   }
 
   await new Promise((r) => setTimeout(r, 250));
   const tileAcks = acks.filter((a) => a.type === MSG_TILE && a.status === ACK_OK).length;
-  check(tileAcks >= 6, `Expected >= 6 real Hanoi tile ACKs, got ${tileAcks}`);
+  check(tileAcks >= 18, `Expected >= 18 real Hanoi tile ACKs across 2.2 km, got ${tileAcks}`);
   sock.end();
   const exitCode = await new Promise((resolve) => simProc.on('close', resolve));
   check(exitCode === 0, `sim_pc.exe (Hanoi E2E) exited ${exitCode}`);
   check(/rx_err=0/.test(stdout) && /dropped=0/.test(stdout), `Hanoi E2E summary error: ${stdout}`);
   const pngs = fs.readdirSync(shotsDir).filter((f) => f.endsWith('.png'));
   check(pngs.length >= 2, `Expected >= 2 real Hanoi PNGs, got ${pngs.length}`);
-  console.log(`[PASS] Real Hanoi .mnav E2E (tileAcks=${tileAcks}, pngs=${pngs.length})`);
+  console.log(`[PASS] Real Hanoi .mnav E2E 2.2km (tileAcks=${tileAcks}, pngs=${pngs.length})`);
 }
 
 async function main() {

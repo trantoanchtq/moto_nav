@@ -306,24 +306,26 @@ export default function App() {
       }
     }
 
-    // Stream 3x3 surrounding .mnav tiles + route corridor, pruning evicted outside cache window
+    // Stream ONLY the exact 3x3 (9 slots) surrounding .mnav tiles so LRU never evicts ahead of the rider
     if (native) {
       const tx0 = tileIndexOf(est.xU);
       const ty0 = tileIndexOf(est.yU);
-      sess.pruneSentTilesOutside(tx0, ty0, route ? 2 : 1);
+      sess.pruneSentTilesOutside(tx0, ty0, 1);
       let newlySent = 0;
-      const targets: Array<[number, number]> = [];
-      for (let dx = -1; dx <= 1; dx++) {
-        for (let dy = -1; dy <= 1; dy++) {
-          targets.push([tx0 + dx, ty0 + dy]);
-        }
-      }
-      if (route) {
-        for (const txy of route.tilesAlongCorridor(est.sM ?? 0, 600, 150)) {
-          targets.push(txy);
-        }
-      }
-      for (const [tx, ty] of targets) {
+      const offsets: Array<[number, number]> = [
+        [0, 0],
+        [0, 1],
+        [0, -1],
+        [-1, 0],
+        [1, 0],
+        [-1, 1],
+        [1, 1],
+        [-1, -1],
+        [1, -1],
+      ];
+      for (const [dx, dy] of offsets) {
+        const tx = tx0 + dx;
+        const ty = ty0 + dy;
         if (!sess.hasTileSent(tx, ty)) {
           const b64 = native.getMnavTileBase64(tx, ty);
           if (b64) {
@@ -444,24 +446,27 @@ export default function App() {
     return () => subs.forEach((s) => s.remove());
   }, [native]);
 
-  // Real-time 50 km/h (4 Hz) Phạm Văn Đồng demo loop using REAL bundled hanoi.mnav tiles
+  // Real-time 50 km/h (4 Hz) Phạm Văn Đồng demo loop snapped strictly to real OSM road centerline
   useEffect(() => {
     if (!demoRunning) return;
-    const lat0 = 21.04680;
-    const lon0 = 105.78270;
-    const lat1 = 21.07420;
-    const lon1 = 105.78590;
-    const [x0, y0] = latLonToUnits(lat0, lon0);
-    const [x1, y1] = latLonToUnits(lat1, lon1);
+    const PVD_CHAIN: Array<[number, number]> = [
+      [21.04624, 105.78145], [21.04690, 105.78149], [21.04745, 105.78154],
+      [21.04872, 105.78164], [21.04932, 105.78168], [21.05473, 105.78225],
+      [21.05871, 105.78322], [21.05895, 105.78322], [21.06019, 105.78355],
+      [21.06434, 105.78463], [21.06661, 105.78516], [21.06768, 105.78537],
+      [21.06831, 105.78545], [21.06848, 105.78546], [21.06905, 105.78549],
+      [21.06951, 105.78550], [21.07521, 105.78598], [21.07665, 105.78647],
+      [21.07913, 105.78812], [21.07996, 105.78845],
+    ];
+    const ptsU = PVD_CHAIN.map(([la, lo]) => latLonToUnits(la, lo));
     const cosLat = cosLat0Q15(21.06) / 32768.0;
-    const totalM = Math.max(10.0, Math.hypot(x1 - x0, y1 - y0) * 0.5 * cosLat);
-    const demoHdg = headingOfVec(x1 - x0, y1 - y0);
     const demoGeom = new RouteGeometry(
       9001,
-      [[x0, y0], [x1, y1]],
+      ptsU,
       cosLat,
-      [{ sTurnM: Math.max(200.0, totalM - 120.0), type: MAN_RIGHT, exitOrMod: 0, street: 'CẦU THĂNG LONG' }],
+      [{ sTurnM: 3650.0, type: MAN_RIGHT, exitOrMod: 0, street: 'CẦU THĂNG LONG' }],
     );
+    const totalM = Math.max(10.0, demoGeom.totalM);
     routeRef.current = demoGeom;
     navMachine.setRoute(demoGeom);
     lastSentRouteStartRef.current = -1;
@@ -471,17 +476,35 @@ export default function App() {
       sendActiveManeuvers(demoGeom, 0, true);
     }
 
+    const sampleLatLonAtS = (curS: number): { lat: number; lon: number; hdg: number } => {
+      const sClamped = Math.max(0.0, Math.min(totalM, curS));
+      for (let i = 0; i < demoGeom.sM.length - 1; i++) {
+        const s0 = demoGeom.sM[i];
+        const s1 = demoGeom.sM[i + 1];
+        if (sClamped <= s1 || i === demoGeom.sM.length - 2) {
+          const ds = Math.max(1e-6, s1 - s0);
+          const f = Math.max(0.0, Math.min(1.0, (sClamped - s0) / ds));
+          const [la0, lo0] = PVD_CHAIN[i];
+          const [la1, lo1] = PVD_CHAIN[i + 1];
+          const hdg = headingOfVec(ptsU[i + 1][0] - ptsU[i][0], ptsU[i + 1][1] - ptsU[i][1]);
+          return { lat: la0 + f * (la1 - la0), lon: lo0 + f * (lo1 - lo0), hdg };
+        }
+      }
+      const last = PVD_CHAIN[PVD_CHAIN.length - 1];
+      return { lat: last[0], lon: last[1], hdg: 10.0 };
+    };
+
     const speedMps = 50.0 / 3.6; // ~13.89 m/s (~3.47m per 250ms tick -> smooth 30fps DR)
     let sM = 0.0;
     let lastMs = Date.now();
     const emitTick = (nowMs: number, curS: number) => {
-      const frac = Math.max(0.0, Math.min(1.0, curS / totalM));
+      const pos = sampleLatLonAtS(curS);
       processFixAndStream({
         tMs: nowMs,
-        lat: lat0 + frac * (lat1 - lat0),
-        lon: lon0 + frac * (lon1 - lon0),
+        lat: pos.lat,
+        lon: pos.lon,
         speedMps,
-        courseDeg: demoHdg,
+        courseDeg: pos.hdg,
         courseAccDeg: 5.0,
         hAccM: 5.0,
         gpsOk: true,

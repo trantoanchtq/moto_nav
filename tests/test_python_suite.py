@@ -203,8 +203,8 @@ def test_hanoi_lanes_matcher():
     db = phone_sim.LaneDatabase(lanes_path)
     assert len(db.segments) >= 6
     # On Pham Van Dong northbound (4 lanes, 2 inner forbidden)
-    px, py = protocol_v2.latlon_to_units(21.0580, 105.7840)
-    m = db.match(px, py, 7.0)
+    px, py = protocol_v2.latlon_to_units(21.0550, 105.7823)
+    m = db.match(px, py, 8.0)
     assert m is not None
     lanes, flags, dist_m = m
     assert len(lanes) == 4 and dist_m == 0
@@ -213,7 +213,7 @@ def test_hanoi_lanes_matcher():
     assert (lanes[2] & protocol_v2.LANE_FORBID_MOTO) == 0
     assert (flags & protocol_v2.LANE_FLAG_DIVIDER) != 0
     # Opposite direction must NOT match
-    assert db.match(px, py, 187.0) is None
+    assert db.match(px, py, 188.0) is None
 
 
 def test_speed_camera_tracker():

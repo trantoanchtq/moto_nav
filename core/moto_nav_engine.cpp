@@ -141,6 +141,9 @@ void MotoNavEngine::on_message(const ParsedMessage& msg) noexcept {
                 state_.pose = m;
                 state_.has_pose = true;
                 state_.pose_rx_ms = current_ms_;
+                state_.last_center_tx = floor_div_512(m.x + state_.pan_x_u);
+                state_.last_center_ty = floor_div_512(m.y + state_.pan_y_u);
+                state_.has_center_tile = true;
                 dr_.on_new_pose(state_, current_ms_);
                 ++rx_msgs_ok_;
             } else {

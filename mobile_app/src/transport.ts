@@ -164,15 +164,20 @@ export class MotoNavSession {
   }
 
   pruneSentTilesOutside(txc: number, tyc: number, radius = 1): void {
-    for (const key of Array.from(this.sentTiles)) {
+    const inside = (key: string | null): boolean => {
+      if (!key) return true;
       const comma = key.indexOf(',');
-      if (comma < 0) continue;
+      if (comma < 0) return true;
       const tx = parseInt(key.slice(0, comma), 10);
       const ty = parseInt(key.slice(comma + 1), 10);
-      if (Math.max(Math.abs(tx - txc), Math.abs(ty - tyc)) > radius) {
+      return Math.max(Math.abs(tx - txc), Math.abs(ty - tyc)) <= radius;
+    };
+    for (const key of Array.from(this.sentTiles)) {
+      if (!inside(key)) {
         this.sentTiles.delete(key);
       }
     }
+    this.tileQueue = this.tileQueue.filter((item) => inside(item.tileKey));
   }
 
   resetTileCache(): void {
