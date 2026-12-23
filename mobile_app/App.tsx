@@ -98,6 +98,7 @@ interface Prefs {
   theme: 0 | 1;
   zoomMode: number;
   northUp: 0 | 1;
+  autoConnect: boolean;
   dataSyncUrl: string;
   pins: UserSignPin[];
 }
@@ -114,6 +115,7 @@ const DEFAULT_PREFS: Prefs = {
   theme: 0,
   zoomMode: 0,
   northUp: 0,
+  autoConnect: false,
   dataSyncUrl: '',
   pins: [],
 };
@@ -684,6 +686,13 @@ export default function App() {
     return () => subs.forEach((sub) => sub.remove());
   }, [native]);
 
+  useEffect(() => {
+    if (native && prefsRef.current.autoConnect && prefsRef.current.linkKind === 'ble') {
+      connect();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [native]);
+
   // Demo ride: 4 fixes per second along the real road, looping
   useEffect(() => {
     if (!demoRunning) return;
@@ -743,12 +752,17 @@ export default function App() {
     linkLostAtRef.current = Date.now();
     setLink(linkKind === 'ble' ? bleInfo('5') : tcpInfo('preparing', host));
     syncGps();
-    if (linkKind === 'ble') native.connectBle(null);
-    else native.connectTcp(host, port);
+    if (linkKind === 'ble') {
+      setPrefs({ autoConnect: true });
+      native.connectBle(null);
+    } else {
+      native.connectTcp(host, port);
+    }
   };
 
   const disconnect = () => {
     wantLinkRef.current = false;
+    setPrefs({ autoConnect: false });
     if (prefsRef.current.linkKind === 'ble') native?.disconnectBle();
     else native?.disconnectTcp();
     setLink(LINK_OFF);
@@ -1115,7 +1129,21 @@ export default function App() {
                     keyboardType="number-pad"
                   />
                 </View>
-              ) : null}
+              ) : (
+                <View style={st.section}>
+                  <Button
+                    icon="bluetooth-disabled"
+                    label="Quên màn hình đang lưu"
+                    onPress={() => {
+                      disconnect();
+                      native?.forgetBle();
+                    }}
+                  />
+                  <Txt kind="small">
+                    Bấm khi bạn thay mạch mới. Lần kết nối sau app sẽ tìm màn hình lại từ đầu.
+                  </Txt>
+                </View>
+              )}
             </View>
 
             <View style={st.section}>

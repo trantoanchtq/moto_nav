@@ -268,6 +268,23 @@ public class MotoNavNativeModule: Module {
       }
     }
 
+    Function("forgetBle") {
+      self.ioQueue.async {
+        self.bleAutoReconnect = false
+        self.bleSessionReady = false
+        self.central?.stopScan()
+        if let p = self.targetPeripheral {
+          self.central?.cancelPeripheralConnection(p)
+        }
+        self.targetPeripheral = nil
+        self.targetBleId = nil
+        self.rxChar = nil
+        self.txChar = nil
+        UserDefaults.standard.removeObject(forKey: MotoNavNativeModule.kLastBleUuidKey)
+        self.sendEvent("onBleState", ["state": "disconnected"])
+      }
+    }
+
     Function("bleMaxWriteLen") { () -> Int in
       return self.ioQueue.sync {
         guard let p = self.targetPeripheral else { return 20 }
@@ -497,6 +514,7 @@ public class MotoNavNativeModule: Module {
   }
 
   fileprivate func handleBleFailToConnect(_ c: CBCentralManager, peripheral: CBPeripheral, error: Error?) {
+    guard peripheral.identifier == targetPeripheral?.identifier else { return }
     rxChar = nil
     txChar = nil
     bleSessionReady = false
@@ -509,6 +527,7 @@ public class MotoNavNativeModule: Module {
   }
 
   fileprivate func handleBleDisconnect(_ c: CBCentralManager, peripheral: CBPeripheral) {
+    guard peripheral.identifier == targetPeripheral?.identifier else { return }
     rxChar = nil
     txChar = nil
     bleSessionReady = false

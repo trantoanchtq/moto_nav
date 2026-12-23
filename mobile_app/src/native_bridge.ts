@@ -27,6 +27,7 @@ export interface MotoNavNativeInterface {
   stopLocation(): void;
   connectBle(peripheralUuid?: string | null): void;
   disconnectBle(): void;
+  forgetBle(): void;
   bleMaxWriteLen(): number;
   bleCanWrite(): boolean;
   bleWriteBase64(b64: string): boolean;
