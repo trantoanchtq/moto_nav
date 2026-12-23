@@ -61,7 +61,7 @@ jobs:
           SWIFT
 
       - name: Install JS dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
       - name: Verify Metro iOS JS bundle export (fast pre-Xcode check)
         run: npx expo export --platform ios --output-dir /tmp/bundle-check && rm -rf /tmp/bundle-check
