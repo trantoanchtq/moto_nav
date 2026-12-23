@@ -226,6 +226,12 @@ export async function fetchGoogleRoute(
   return parseGoogleRoutesResponse(await resp.json());
 }
 
+export function streetForDisplay(instruction: string): string {
+  const first = (instruction || '').normalize('NFC').split(/\r?\n/, 1)[0].trim();
+  const m = /^.*\s+vào\s+(.+)$/iu.exec(first);
+  return m ? m[1].trim() : first;
+}
+
 export function toRouteGeometry(routeId: number, norm: NormalizedRoute): RouteGeometry {
   if (norm.coords.length < 2) throw new Error('Normalized route has < 2 points');
   const cosLat = cosLat0Q15(norm.coords[0][0]) / 32768.0;
@@ -244,7 +250,7 @@ export function toRouteGeometry(routeId: number, norm: NormalizedRoute): RouteGe
       sTurnM: Math.min(totalPtsM, sCursor),
       type: mType,
       exitOrMod: st.roundaboutExit,
-      street: st.instruction.slice(0, 64),
+      street: st.instruction,
     });
     sCursor += st.distanceM;
   }

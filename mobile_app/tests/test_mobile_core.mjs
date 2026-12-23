@@ -75,6 +75,7 @@ import {
   parseGoongDirectionsResponse,
   parseGoogleMapsUrl,
   parseGoogleRoutesResponse,
+  streetForDisplay,
   toRouteGeometry,
 } from '../src/route_adapter.ts';
 import {
@@ -989,6 +990,15 @@ function testAuditFixes() {
   tunnel.step(fix(0, 0, 1000, 180));
   tunnel.step({ ...fix(1, 0, 990, 180), gpsOk: false });
   check(!tunnel.step(fix(60, 0, 980, 180)).offRoute, 'Wrong-way timer must restart after GPS loss');
+
+  // F2: street name survives long instructions
+  const street = (instruction) =>
+    decodeManeuver(encodeManeuver({ routeId: 1, sTurnDm: 0, type: MAN_RIGHT, exitOrMod: 0, sNextDm: 0, nextType: 0, street: streetForDisplay(instruction) })).street;
+  check(street('Tại vòng xuyến, đi theo lối ra thứ 2 vào Đường Nguyễn Văn Huyên') === 'Đường Nguyễn Văn Huyên', 'Roundabout street');
+  check(street('Đi vào vòng xuyến rồi đi theo lối ra thứ 3 vào Phố Trần Duy Hưng') === 'Phố Trần Duy Hưng', 'Last " vào " wins');
+  check(street('Rẽ phải vào Phố Huế\nĐiểm đến ở bên phải') === 'Phố Huế', 'Only the first line counts');
+  check(street('Đi thẳng') === 'Đi thẳng', 'No street name keeps the instruction');
+  check(street('Rẽ trái vào Phố Huế'.normalize('NFD')) === 'Phố Huế', 'Decomposed Vietnamese must work');
 
   // Subsequent tasks insert tests right above this line
   console.log('[PASS] Audit fixes');

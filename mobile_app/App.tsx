@@ -59,6 +59,7 @@ import {
   fetchGoogleRoute,
   fetchGoongRoute,
   resolveGoogleMapsLink,
+  streetForDisplay,
   toRouteGeometry,
   type NormalizedRoute,
   type ParsedGoogleMapsLink,
@@ -302,7 +303,7 @@ export default function App() {
       exitOrMod: cur.exitOrMod,
       sNextDm: nxt ? Math.round(nxt.sTurnM * 10) >>> 0 : 0,
       nextType: nxt ? nxt.type : 0,
-      street: cur.street,
+      street: streetForDisplay(cur.street),
     });
   };
 
