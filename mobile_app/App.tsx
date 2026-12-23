@@ -1216,6 +1216,12 @@ export default function App() {
               <Stat name="Ô hiện tại" value={units ? `${tileIndexOf(units[0])}, ${tileIndexOf(units[1])}` : 'Chưa có'} />
               <Stat name="Sự kiện gần nhất" value={lastEvent} />
             </View>
+
+            <View style={st.section}>
+              <Txt kind="heading">Nguồn dữ liệu</Txt>
+              <Txt kind="small">Bản đồ: © OpenStreetMap contributors, giấy phép ODbL (openstreetmap.org/copyright)</Txt>
+              <Txt kind="small">Biển báo: Mapillary, giấy phép CC BY-SA 4.0 (mapillary.com)</Txt>
+            </View>
           </ScrollView>
         </SafeAreaView>
       </Modal>

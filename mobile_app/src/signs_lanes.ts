@@ -69,19 +69,6 @@ export interface UserSignPin {
   note: string;
 }
 
-export interface UserLaneDraft {
-  id: string;
-  road: string;
-  startLat: number;
-  startLon: number;
-  endLat: number;
-  endLon: number;
-  headingDeg: number;
-  lanes: Array<{ dirs: string[]; moto: boolean; recommended: boolean; brt: boolean }>;
-  hasDivider: boolean;
-  createdAtIso: string;
-}
-
 export function parseMnsgBinary(buf: Uint8Array): {
   datasetVer: number;
   speedZones: SpeedZoneEntry[];
@@ -449,10 +436,9 @@ export class TrafficSignTracker {
   }
 }
 
-/** 1-tap Hanoi field recorder compatible with build_tiles.py --extra-signs & hanoi_lanes.json */
+/** 1-tap Hanoi field recorder compatible with build_tiles.py --extra-signs */
 export class UserPinStore {
   private signPins: UserSignPin[] = [];
-  private laneDrafts: UserLaneDraft[] = [];
 
   addSignPin(signType: number, value: number, lat: number, lon: number, headingDeg: number, note = ''): UserSignPin {
     const pin: UserSignPin = {
@@ -469,16 +455,6 @@ export class UserPinStore {
     return pin;
   }
 
-  addLaneDraft(draft: Omit<UserLaneDraft, 'id' | 'createdAtIso'>): UserLaneDraft {
-    const entry: UserLaneDraft = {
-      ...draft,
-      id: `lane_${Date.now()}_${this.laneDrafts.length + 1}`,
-      createdAtIso: new Date().toISOString(),
-    };
-    this.laneDrafts.push(entry);
-    return entry;
-  }
-
   restoreSignPins(pins: UserSignPin[]): void {
     this.signPins = [...pins];
   }
@@ -489,10 +465,6 @@ export class UserPinStore {
 
   getSignPins(): UserSignPin[] {
     return [...this.signPins];
-  }
-
-  getLaneDrafts(): UserLaneDraft[] {
-    return [...this.laneDrafts];
   }
 
   exportExtraSignsJson(): string {
@@ -510,32 +482,6 @@ export class UserPinStore {
           heading_deg: p.headingDeg,
           source: 'user_1tap_ios',
           note: p.note,
-        })),
-      },
-      null,
-      2,
-    );
-  }
-
-  exportLaneDraftJson(): string {
-    return JSON.stringify(
-      {
-        schema_version: 1,
-        note: 'Captured on road via MotoNav iOS 1-tap lane marker',
-        segments: this.laneDrafts.map((d) => ({
-          id: d.id,
-          road: d.road,
-          start_lat: d.startLat,
-          start_lon: d.startLon,
-          end_lat: d.endLat,
-          end_lon: d.endLon,
-          heading_deg: d.headingDeg,
-          heading_tol_deg: 40,
-          radius_m: 25,
-          warn_ahead_m: 100,
-          has_divider: d.hasDivider,
-          source: 'user_1tap_ios',
-          lanes: d.lanes,
         })),
       },
       null,

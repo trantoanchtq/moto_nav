@@ -50,3 +50,7 @@ moto_nav\build\sim_pc.exe --usb-mirror COM6
   node moto_nav\mobile_app\tests\test_mobile_core.mjs
   ```
 - Hướng dẫn build `.ipa` không cần Mac qua GitHub Actions + cài lên iPhone từ Windows (`Sideloadly` / `zsign` + `pymobiledevice3`) xem tại `moto_nav/mobile_app/SIGN_AND_INSTALL_WINDOWS.md`.
+
+## Nguồn dữ liệu
+- Bản đồ: © OpenStreetMap contributors, giấy phép ODbL (openstreetmap.org/copyright)
+- Biển báo: Mapillary, giấy phép CC BY-SA 4.0 (mapillary.com)

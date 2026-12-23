@@ -139,10 +139,7 @@ export class RouteGeometry {
       this.sM.push(acc);
     }
     this.totalM = acc;
-    this.maneuvers =
-      maneuvers && maneuvers.length > 0
-        ? maneuvers
-        : [{ sTurnM: Math.max(30.0, acc * 0.55), type: 7, exitOrMod: 0, street: 'ĐƯỜNG NGUYỄN HỮU CẢNH' }];
+    this.maneuvers = maneuvers && maneuvers.length > 0 ? maneuvers : [];
   }
 
   sampleAtS(s: number): [number, number, number] {

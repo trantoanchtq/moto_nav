@@ -366,16 +366,6 @@ public class MotoNavNativeModule: Module {
       }
     }
 
-    Function("openMnav") { (path: String) -> Bool in
-      do {
-        self.mnavReader = try MnavMappedReader(path: path)
-        return true
-      } catch {
-        self.mnavReader = nil
-        return false
-      }
-    }
-
     Function("openBundledMap") { () -> [String: Any] in
       let bundles = [Bundle.main, Bundle(for: MotoNavNativeModule.self)]
       var mapUrl: URL? = nil
