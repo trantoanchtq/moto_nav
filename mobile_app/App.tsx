@@ -2,6 +2,7 @@ import { useFonts } from 'expo-font';
 import { StatusBar } from 'expo-status-bar';
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Alert,
   AppState,
   Keyboard,
   Linking,
@@ -85,8 +86,10 @@ import {
 } from './src/signs_lanes.ts';
 import { MapModal, type MapPin } from './src/MapModal';
 import {
+  alertTitle,
   classifyDestinationInput,
   fetchGoongPlaceDetail,
+  findSavedPlace,
   pushRecentDest,
   removeSavedPlace,
   searchPlacesUnified,
@@ -417,6 +420,16 @@ export default function App() {
       : fetchGoogleRoute(from, to, key, 'vn.motonav.companion');
   };
 
+  const toActiveRoute = (norm: NormalizedRoute): ActiveRoute => ({
+    geom: toRouteGeometry(++routeIdRef.current, norm),
+    durationS: norm.durationS,
+    distanceM: norm.distanceM,
+    coords: norm.provider === 'google' ? [] : norm.coords, // Google's terms: not on an Apple map
+    alleySteps: norm.alleySteps,
+    roundaboutSteps: norm.roundaboutSteps,
+    demo: false,
+  });
+
   const reroute = async (fix: NativeLocationFix) => {
     const to = routeDestRef.current;
     if (!to) {
@@ -427,15 +440,7 @@ export default function App() {
     try {
       const norm = await requestRoute(fix, to);
       if (req !== routeReqRef.current) return; // the rider stopped or picked another route meanwhile
-      applyRoute({
-        geom: toRouteGeometry(++routeIdRef.current, norm),
-        durationS: norm.durationS,
-        distanceM: norm.distanceM,
-        coords: norm.coords,
-        alleySteps: norm.alleySteps,
-        roundaboutSteps: norm.roundaboutSteps,
-        demo: false,
-      });
+      applyRoute(toActiveRoute(norm));
       setNotice(null);
       setLastEvent(`Đã tính lại tuyến, ${fmtDist(norm.distanceM)}`);
     } catch (err) {
@@ -554,16 +559,7 @@ export default function App() {
     const sigParts: string[] = [];
     if (signMsg.speedLimitKmh > 0) sigParts.push(`Giới hạn ${signMsg.speedLimitKmh} km/h`);
     const topA = signMsg.alerts[0];
-    if (topA) {
-      const aLbl =
-        topA.signType === SIGN_CAM_RED_LIGHT ? 'Cam đèn đỏ' :
-        topA.signType === SIGN_CAM_SPEED ? `Cam tốc độ${topA.value ? ' ' + topA.value : ''}` :
-        topA.signType === SIGN_NO_MOTO_AHEAD ? 'Cấm xe máy' :
-        topA.signType === 5 ? 'Đường sắt' :
-        topA.signType === 3 ? 'Vào KDC' :
-        topA.signType === 4 ? 'Hết KDC' : 'Cảnh báo';
-      sigParts.push(`${aLbl} · ${Math.max(0, Math.round(topA.distM))} m`);
-    }
+    if (topA) sigParts.push(`${alertTitle(topA.signType, topA.value)} · ${Math.max(0, Math.round(topA.distM))} m`);
     const nextSignSummary = sigParts.join(' · ');
     if (nextSignSummary !== lastSignSummaryRef.current) {
       lastSignSummaryRef.current = nextSignSummary;
@@ -859,6 +855,10 @@ export default function App() {
   };
 
   const selectDestCoords = (lat: number, lon: number, label: string) => {
+    // Drop whatever is still loading for the previous destination
+    linkReqRef.current += 1;
+    if (busy === 'route') cancelRouteRequest();
+    setBusy(null);
     setDest({
       kind: 'exact_pin',
       lat,
@@ -873,15 +873,23 @@ export default function App() {
   };
 
   const toggleSavedPlace = (place: { name: string; lat: number; lon: number }) => {
-    const existing = prefsRef.current.savedPlaces.find(
-      (s) => Math.abs(s.lat - place.lat) < 0.00035 && Math.abs(s.lon - place.lon) < 0.00035,
-    );
+    const existing = findSavedPlace(prefsRef.current.savedPlaces, place.lat, place.lon);
     if (existing) {
       setPrefs({ savedPlaces: removeSavedPlace(prefsRef.current.savedPlaces, existing.id) });
     } else {
       setPrefs({ savedPlaces: upsertSavedPlace(prefsRef.current.savedPlaces, place) });
     }
   };
+
+  const confirmRemoveSaved = (place: SavedPlace) =>
+    Alert.alert('Xóa điểm đã lưu?', place.name, [
+      { text: 'Giữ lại', style: 'cancel' },
+      {
+        text: 'Xóa',
+        style: 'destructive',
+        onPress: () => setPrefs({ savedPlaces: removeSavedPlace(prefsRef.current.savedPlaces, place.id) }),
+      },
+    ]);
 
   const submitDestinationInput = async (raw: string) => {
     const kind = classifyDestinationInput(raw);
@@ -925,18 +933,20 @@ export default function App() {
       return;
     }
     if (item.placeId && prefsRef.current.apiKeys.goong.trim()) {
+      const req = ++linkReqRef.current;
       setBusy('link');
       try {
         const detail = await fetchGoongPlaceDetail(item.placeId, prefsRef.current.apiKeys.goong);
+        if (req !== linkReqRef.current) return;
         if (detail) {
           selectDestCoords(detail.lat, detail.lon, detail.title || item.title);
         } else {
           setNotice({ text: 'Không lấy được tọa độ điểm này.' });
         }
       } catch {
-        setNotice({ text: 'Không lấy được chi tiết địa điểm.' });
+        if (req === linkReqRef.current) setNotice({ text: 'Không lấy được chi tiết địa điểm.' });
       } finally {
-        setBusy(null);
+        if (req === linkReqRef.current) setBusy(null);
       }
     }
   };
@@ -970,15 +980,7 @@ export default function App() {
       if (req !== routeReqRef.current) return;
       routeDestRef.current = to;
       setPrefs({ recentDests: pushRecentDest(prefsRef.current.recentDests, { name: label, lat, lon }) });
-      applyRoute({
-        geom: toRouteGeometry(++routeIdRef.current, norm),
-        durationS: norm.durationS,
-        distanceM: norm.distanceM,
-        coords: norm.coords,
-        alleySteps: norm.alleySteps,
-        roundaboutSteps: norm.roundaboutSteps,
-        demo: false,
-      });
+      applyRoute(toActiveRoute(norm));
     } catch (err) {
       if (req === routeReqRef.current) setNotice(routeProblem(err));
     } finally {
@@ -1036,12 +1038,8 @@ export default function App() {
   const hasKey = prefs.apiKeys[prefs.provider].trim() !== '';
   const destText = dest ? destInfo(dest) : null;
   const destIsSaved =
-    dest?.lat !== null &&
-    dest?.lon !== null &&
-    dest !== null &&
-    prefs.savedPlaces.some(
-      (s) => Math.abs(s.lat - dest.lat!) < 0.00035 && Math.abs(s.lon - dest.lon!) < 0.00035,
-    );
+    dest !== null && dest.lat !== null && dest.lon !== null &&
+    findSavedPlace(prefs.savedPlaces, dest.lat, dest.lon) !== undefined;
   const canPin = !demoRunning && live?.fix.gpsOk === true;
   const userLoc: [number, number] | null = live?.fix.gpsOk ? [live.fix.lat, live.fix.lon] : null;
   const activeCurMan = route ? route.geom.activeManeuver(live?.sM ?? 0) : null;
@@ -1157,21 +1155,17 @@ export default function App() {
                     ) : null}
                   </View>
                   {destText.usable ? (
-                    <View style={ui.row}>
-                      <Button icon="map" label="Xem bản đồ" onPress={() => setMapModal('pick')} />
-                      <Button
-                        kind="primary"
-                        icon="navigation"
-                        busy={busy === 'route'}
-                        style={ui.grow}
-                        label={
-                          busy === 'route'
-                            ? live ? 'Đang tìm đường...' : 'Đang chờ GPS...'
-                            : destText.warn ? 'Vẫn dẫn' : 'Dẫn đường'
-                        }
-                        onPress={busy === 'route' ? cancelRouteRequest : () => void startRoute()}
-                      />
-                    </View>
+                    <Button
+                      kind="primary"
+                      icon="navigation"
+                      busy={busy === 'route'}
+                      label={
+                        busy === 'route'
+                          ? live ? 'Đang tìm đường. Chạm để huỷ' : 'Đang chờ GPS. Chạm để huỷ'
+                          : destText.warn ? 'Vẫn dẫn tới đây' : 'Bắt đầu dẫn đường'
+                      }
+                      onPress={busy === 'route' ? cancelRouteRequest : () => void startRoute()}
+                    />
                   ) : null}
                 </>
               ) : (
@@ -1190,7 +1184,7 @@ export default function App() {
                   />
                 </View>
               )}
-              <Button icon="map" label="Chọn điểm đến trên bản đồ" onPress={() => setMapModal('pick')} />
+              <Button icon="map" label={destText?.usable ? 'Xem điểm này trên bản đồ' : 'Chọn điểm đến trên bản đồ'} onPress={() => setMapModal('pick')} />
             </Card>
 
             {prefs.savedPlaces.length > 0 || prefs.recentDests.length > 0 ? (
@@ -1201,7 +1195,7 @@ export default function App() {
                     accessibilityRole="button"
                     style={[st.chip, { backgroundColor: c.card, borderColor: c.line }]}
                     onPress={() => selectDestCoords(sp.lat, sp.lon, sp.name)}
-                    onLongPress={() => toggleSavedPlace(sp)}
+                    onLongPress={() => confirmRemoveSaved(sp)}
                   >
                     <Icon name="star" size={16} color={c.accentText} />
                     <Txt kind="small" color={c.ink} numberOfLines={1} style={st.chipTxt}>{sp.name}</Txt>
@@ -1220,11 +1214,12 @@ export default function App() {
                 ))}
               </ScrollView>
             ) : null}
+            {prefs.savedPlaces.length > 0 ? <Txt kind="small">Nhấn giữ điểm có ngôi sao để xóa.</Txt> : null}
           </View>
         )}
 
         <View style={st.section}>
-          <Txt kind="heading">Ghim camera</Txt>
+          <Txt kind="heading">Ghim camera, biển cấm</Txt>
           <View style={ui.row}>
             <Button
               icon="traffic"
@@ -1242,7 +1237,7 @@ export default function App() {
             />
             <Button
               icon="two-wheeler"
-              label="Cấm XM"
+              label="Cấm xe máy"
               disabled={!canPin}
               style={st.pinBtn}
               onPress={() => addPin(SIGN_NO_MOTO_AHEAD, 0, 'Biển cấm xe máy')}
@@ -1250,7 +1245,7 @@ export default function App() {
           </View>
           <Txt kind="small">
             {canPin
-              ? 'Chạm ngay tại chỗ có camera. Lần sau đi qua, màn hình sẽ cảnh báo.'
+              ? 'Chạm ngay tại chỗ có camera hoặc biển cấm. Lần sau đi qua, màn hình sẽ cảnh báo.'
               : demoRunning
                 ? 'Đang chạy thử nên không ghim được.'
                 : 'Cần có GPS: kết nối màn hình hoặc bắt đầu dẫn đường trước.'}
@@ -1495,6 +1490,7 @@ export default function App() {
         native={native}
         alerts={signTracker.alerts}
         savedPlaces={prefs.savedPlaces}
+        locate={getFix}
         onToggleSave={toggleSavedPlace}
         onPreviewRoute={async (lat, lon) => requestRoute(await getFix(), [lat, lon])}
         onPickOnly={(picked) => {
@@ -1636,7 +1632,7 @@ const st = StyleSheet.create({
   },
   chipTxt: { flexShrink: 1 },
   signPill: { borderTopWidth: 1, paddingTop: 12 },
-  pinBtn: { flex: 1, minHeight: 64, paddingHorizontal: 6 },
+  pinBtn: { flex: 1, minHeight: 72, paddingHorizontal: 6, flexDirection: 'column', gap: 4 },
   host: { flex: 2, minWidth: 0 },
   stat: { flexDirection: 'row', gap: 16, borderBottomWidth: 1, paddingBottom: 12 },
   statValue: { flexShrink: 1, textAlign: 'right', maxWidth: '62%' },

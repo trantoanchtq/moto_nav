@@ -14,6 +14,7 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npx tsc --noEmit
       - run: node tests/test_mobile_core.mjs --unit-only
+      - run: node tests/test_map_modal.cjs
   core:
     runs-on: ubuntu-latest
     steps:

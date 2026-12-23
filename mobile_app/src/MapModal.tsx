@@ -17,12 +17,13 @@ import {
   View,
 } from 'react-native';
 
-import { fmtDist } from './labels.ts';
-import { loadNativeMapView, type MotoNavNativeInterface } from './native_bridge.ts';
+import { fmtDist, routeProblem } from './labels.ts';
+import { loadNativeMapView, type MotoNavNativeInterface, type NativeLocationFix } from './native_bridge.ts';
 import {
   encodeRouteCoordsForMap,
   fetchGoongPlaceDetail,
   fetchGoongReverseGeocode,
+  findSavedPlace,
   searchPlacesUnified,
   selectNearbyAlertsForMap,
   type PlaceSuggestion,
@@ -41,7 +42,7 @@ export interface MapPin {
 }
 
 export interface MapRoutePreview {
-  coords: Array<[number, number]>;
+  coords: Array<[number, number]>; // empty when the route may not be drawn on this map
   distanceM: number;
   durationS: number;
   alleySteps: number;
@@ -62,6 +63,8 @@ interface MapModalProps {
   native: MotoNavNativeInterface | null;
   alerts: SignAlertEntry[];
   savedPlaces: SavedPlace[];
+  /** A fresh GPS position; turns the GPS on for it when nothing else uses it. */
+  locate: () => Promise<NativeLocationFix>;
   onToggleSave: (place: { name: string; lat: number; lon: number }) => void;
   onPreviewRoute: (lat: number, lon: number) => Promise<NormalizedRoute>;
   onPickAndStart: (pin: MapPin, precomputedNorm?: NormalizedRoute) => void;
@@ -82,6 +85,7 @@ export function MapModal({
   native,
   alerts,
   savedPlaces,
+  locate,
   onToggleSave,
   onPreviewRoute,
   onPickAndStart,
@@ -100,36 +104,53 @@ export function MapModal({
   const [previewNorm, setPreviewNorm] = useState<NormalizedRoute | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [errMsg, setErrMsg] = useState('');
-  const revReqRef = useRef(0);
+  const [here, setHere] = useState<[number, number] | null>(null);
+  const [locating, setLocating] = useState(false);
+  const me = userLocation ?? here;
+
+  // One number per user action. An answer that comes back under an older number is dropped,
+  // so a slow network can never move the pin or attach the previous pin's route.
+  const actionRef = useRef(0);
+  const newAction = () => {
+    setErrMsg('');
+    setSearching(false);
+    setPreviewBusy(false);
+    return ++actionRef.current;
+  };
+
+  const lookAt = (at: [number, number]) => {
+    setCenter(at);
+    setFocusSeq((n) => n + 1);
+  };
+
+  const goToMe = async (quiet: boolean) => {
+    const action = actionRef.current;
+    setLocating(true);
+    try {
+      const fix = await locate();
+      setHere([fix.lat, fix.lon]);
+      if (action === actionRef.current) lookAt([fix.lat, fix.lon]);
+    } catch (err) {
+      if (!quiet && action === actionRef.current) setErrMsg(routeProblem(err).text);
+    } finally {
+      setLocating(false);
+    }
+  };
 
   // Reset modal state every time it opens
   useEffect(() => {
-    if (!visible) {
-      setResults([]);
-      setErrMsg('');
-      setPreviewNorm(null);
-      return;
-    }
-    if (mode === 'pick') {
-      const startPin = initialPin;
-      setPin(startPin);
-      setQuery('');
-      setResults([]);
-      setErrMsg('');
-      setPreviewNorm(null);
-      const nextCenter: [number, number] = startPin
-        ? [startPin.lat, startPin.lon]
-        : userLocation ?? DEFAULT_HANOI;
-      setCenter(nextCenter);
-      setFocusSeq((n) => n + 1);
-    } else {
-      setPin(initialPin);
-      setCenter(userLocation ?? initialPin ? [initialPin?.lat ?? userLocation![0], initialPin?.lon ?? userLocation![1]] : DEFAULT_HANOI);
-      setFocusSeq((n) => n + 1);
-    }
+    newAction();
+    setResults([]);
+    setPreviewNorm(null);
+    if (!visible) return;
+    setQuery('');
+    setPin(initialPin);
+    lookAt(initialPin ? [initialPin.lat, initialPin.lon] : me ?? DEFAULT_HANOI);
+    if (mode === 'pick' && !initialPin && !userLocation) void goToMe(true);
   }, [visible, mode, initialPin?.lat, initialPin?.lon]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const alertCenter = pin ? [pin.lat, pin.lon] : userLocation ?? center;
+  // Rounded to about 500 m so the pins are not redrawn on every GPS fix while riding
+  const alertCenter = (mode === 'pick' && pin ? [pin.lat, pin.lon] : me ?? center).map((v) => Math.round(v * 200) / 200);
   const alertsJson = useMemo(() => {
     if (!visible) return '';
     return selectNearbyAlertsForMap(alerts, alertCenter[0], alertCenter[1], 3000, 50);
@@ -146,21 +167,16 @@ export function MapModal({
     return '';
   }, [visible, mode, activeRoute, previewNorm]);
 
-  const isSaved = useMemo(() => {
-    if (!pin) return false;
-    return savedPlaces.some(
-      (s) => Math.abs(s.lat - pin.lat) < 0.00035 && Math.abs(s.lon - pin.lon) < 0.00035,
-    );
-  }, [pin, savedPlaces]);
+  const isSaved = pin !== null && findSavedPlace(savedPlaces, pin.lat, pin.lon) !== undefined;
 
   const doSearch = async () => {
     const q = query.trim();
     if (!q) return;
     Keyboard.dismiss();
+    const action = newAction();
     setSearching(true);
-    setErrMsg('');
     try {
-      const refPt = userLocation ?? center;
+      const refPt = me ?? center;
       const list = await searchPlacesUnified({
         query: q,
         nearLat: refPt[0],
@@ -169,43 +185,41 @@ export function MapModal({
         goongKey,
         nativeSearch: native?.searchPlaces,
       });
+      if (action !== actionRef.current) return;
       setResults(list);
       if (list.length === 0) setErrMsg('Không tìm thấy địa điểm phù hợp.');
     } catch {
-      setErrMsg('Lỗi tìm địa điểm. Kiểm tra mạng rồi thử lại.');
+      if (action === actionRef.current) setErrMsg('Lỗi tìm địa điểm. Kiểm tra mạng rồi thử lại.');
     } finally {
-      setSearching(false);
+      if (action === actionRef.current) setSearching(false);
     }
   };
 
   const selectSuggestion = async (item: PlaceSuggestion) => {
     Keyboard.dismiss();
+    const action = newAction();
     setResults([]);
-    setErrMsg('');
     setPreviewNorm(null);
     if (item.lat !== null && item.lon !== null) {
-      const picked: MapPin = { lat: item.lat, lon: item.lon, title: item.title };
-      setPin(picked);
-      setCenter([picked.lat, picked.lon]);
-      setFocusSeq((n) => n + 1);
+      setPin({ lat: item.lat, lon: item.lon, title: item.title });
+      lookAt([item.lat, item.lon]);
       return;
     }
     if (item.placeId && goongKey.trim()) {
       setSearching(true);
       try {
         const detail = await fetchGoongPlaceDetail(item.placeId, goongKey);
+        if (action !== actionRef.current) return;
         if (detail) {
-          const picked: MapPin = { lat: detail.lat, lon: detail.lon, title: detail.title || item.title };
-          setPin(picked);
-          setCenter([picked.lat, picked.lon]);
-          setFocusSeq((n) => n + 1);
+          setPin({ lat: detail.lat, lon: detail.lon, title: detail.title || item.title });
+          lookAt([detail.lat, detail.lon]);
         } else {
           setErrMsg('Không lấy được tọa độ điểm này.');
         }
       } catch {
-        setErrMsg('Không lấy được chi tiết địa điểm.');
+        if (action === actionRef.current) setErrMsg('Không lấy được chi tiết địa điểm.');
       } finally {
-        setSearching(false);
+        if (action === actionRef.current) setSearching(false);
       }
     }
   };
@@ -213,10 +227,9 @@ export function MapModal({
   const handleMapTap = (lat: number, lon: number) => {
     if (mode !== 'pick') return;
     Keyboard.dismiss();
+    const action = newAction();
     setResults([]);
-    setErrMsg('');
     setPreviewNorm(null);
-    const req = ++revReqRef.current;
     setPin({ lat, lon, title: 'Điểm đã chạm' });
     const resolveAddr = async () => {
       let addr = '';
@@ -226,37 +239,29 @@ export function MapModal({
       if (!addr && native?.reverseGeocode) {
         addr = await native.reverseGeocode(lat, lon).catch(() => '');
       }
-      if (addr && req === revReqRef.current) {
-        setPin({ lat, lon, title: addr });
-      }
+      if (addr && action === actionRef.current) setPin({ lat, lon, title: addr });
     };
     void resolveAddr();
   };
 
   const handlePreview = async () => {
-    if (!pin) return;
+    if (!pin || previewBusy) return;
+    const action = actionRef.current; // same pin, so its address may still arrive
     setPreviewBusy(true);
     setErrMsg('');
     try {
       const norm = await onPreviewRoute(pin.lat, pin.lon);
-      setPreviewNorm(norm);
-    } catch (err: any) {
-      const msg = String(err?.message || err);
-      setErrMsg(msg === 'NO_GPS' ? 'Chưa có vị trí GPS hiện tại để tính tuyến.' : `Không tính được tuyến: ${msg}`);
+      if (action === actionRef.current) setPreviewNorm(norm);
+    } catch (err) {
+      if (action === actionRef.current) setErrMsg(routeProblem(err).text);
     } finally {
-      setPreviewBusy(false);
+      if (action === actionRef.current) setPreviewBusy(false);
     }
   };
 
-  const recenterUser = () => {
-    if (!userLocation) {
-      setErrMsg('Chưa bắt được GPS hiện tại.');
-      return;
-    }
-    setCenter(userLocation);
-    setFocusSeq((n) => n + 1);
-  };
-
+  // Google's terms forbid showing its routes on another company's map
+  const canPreview = hasRoutingKey && provider === 'goong';
+  const routeHidden = mode === 'ride' && activeRoute !== null && activeRoute.coords.length < 2;
   const routeSummary = mode === 'ride' ? activeRoute : previewNorm;
 
   return (
@@ -351,12 +356,13 @@ export function MapModal({
 
           {/* Recenter GPS floating button */}
           <View style={ms.recenterBtn}>
-            <IconButton icon="my-location" label="Vị trí của tôi" onPress={recenterUser} />
+            <IconButton icon="my-location" label="Vị trí của tôi" onPress={() => void goToMe(false)} />
           </View>
 
           {/* Bottom sheet */}
           <View style={[ms.sheet, { backgroundColor: c.card, borderColor: c.line }]}>
             {errMsg ? <Txt kind="small" color={c.danger}>{errMsg}</Txt> : null}
+            {locating ? <Txt kind="small">Đang tìm vị trí của bạn...</Txt> : null}
 
             {mode === 'pick' ? (
               pin ? (
@@ -382,7 +388,7 @@ export function MapModal({
                   ) : null}
 
                   <View style={ui.row}>
-                    {hasRoutingKey ? (
+                    {canPreview ? (
                       <Button
                         icon="route"
                         label="Xem tuyến"
@@ -390,18 +396,11 @@ export function MapModal({
                         style={ui.grow}
                         onPress={() => void handlePreview()}
                       />
-                    ) : (
-                      <Button
-                        icon="check"
-                        label="Dùng điểm này"
-                        style={ui.grow}
-                        onPress={() => onPickOnly(pin)}
-                      />
-                    )}
+                    ) : null}
                     <Button
                       kind="primary"
-                      icon="navigation"
-                      label={hasRoutingKey ? 'Bắt đầu dẫn' : 'Chọn điểm'}
+                      icon={hasRoutingKey ? 'navigation' : 'check'}
+                      label={hasRoutingKey ? 'Bắt đầu dẫn' : 'Chọn điểm này'}
                       style={ui.grow}
                       onPress={() => (hasRoutingKey ? onPickAndStart(pin, previewNorm ?? undefined) : onPickOnly(pin))}
                     />
@@ -412,8 +411,14 @@ export function MapModal({
               )
             ) : (
               <>
-                {activeRoute?.turnText ? <Txt kind="strong" numberOfLines={2}>{activeRoute.turnText}</Txt> : null}
-                {routeSummary ? (
+                {routeHidden ? (
+                  <Txt kind="small">
+                    Tuyến của Google không được phép vẽ trên bản đồ Apple. Muốn xem tuyến ở đây, chọn Goong trong Cài đặt.
+                  </Txt>
+                ) : activeRoute?.turnText ? (
+                  <Txt kind="strong" numberOfLines={2}>{activeRoute.turnText}</Txt>
+                ) : null}
+                {routeSummary && !routeHidden ? (
                   <Txt kind="small">
                     {fmtDist(routeSummary.distanceM)} · ~{Math.max(1, Math.ceil(routeSummary.durationS / 60))} phút
                   </Txt>

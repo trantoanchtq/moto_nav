@@ -8,7 +8,7 @@ private final class MotoNavAlertAnnotation: MKPointAnnotation {
 
 private final class MotoNavDestAnnotation: MKPointAnnotation {}
 
-public final class MotoNavMapView: ExpoView, MKMapViewDelegate {
+public final class MotoNavMapView: ExpoView, MKMapViewDelegate, UIGestureRecognizerDelegate {
   let onMapTap = EventDispatcher()
   private let mapView = MKMapView()
 
@@ -48,6 +48,14 @@ public final class MotoNavMapView: ExpoView, MKMapViewDelegate {
     )
     let tap = UITapGestureRecognizer(target: self, action: #selector(handleMapTap(_:)))
     tap.cancelsTouchesInView = false
+    tap.delegate = self
+    // Double tap zooms the map, so it must not drop a pin as well
+    let doubleTap = UITapGestureRecognizer(target: nil, action: nil)
+    doubleTap.numberOfTapsRequired = 2
+    doubleTap.cancelsTouchesInView = false
+    doubleTap.delegate = self
+    tap.require(toFail: doubleTap)
+    mapView.addGestureRecognizer(doubleTap)
     mapView.addGestureRecognizer(tap)
     addSubview(mapView)
   }
@@ -66,6 +74,24 @@ public final class MotoNavMapView: ExpoView, MKMapViewDelegate {
       pendingFitRoute = false
       fitRoute(poly)
     }
+  }
+
+  /// Touching a camera or the destination flag opens its label instead of moving the pin.
+  public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+    var view = touch.view
+    while let current = view, current !== mapView {
+      if current is MKAnnotationView { return false }
+      view = current.superview
+    }
+    return true
+  }
+
+  /// The map keeps its own pan, zoom and selection gestures.
+  public func gestureRecognizer(
+    _ gestureRecognizer: UIGestureRecognizer,
+    shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+  ) -> Bool {
+    return true
   }
 
   @objc private func handleMapTap(_ gr: UITapGestureRecognizer) {
@@ -221,10 +247,10 @@ public final class MotoNavMapView: ExpoView, MKMapViewDelegate {
       v.annotation = annotation
       if alert.signType == 6 {
         v.markerTintColor = UIColor(red: 217.0 / 255.0, green: 119.0 / 255.0, blue: 6.0 / 255.0, alpha: 0.95)
-        v.glyphText = "!"
+        v.glyphImage = UIImage(systemName: "nosign")
       } else {
         v.markerTintColor = UIColor(red: 163.0 / 255.0, green: 48.0 / 255.0, blue: 43.0 / 255.0, alpha: 0.95)
-        v.glyphText = "C"
+        v.glyphImage = UIImage(systemName: "camera.fill")
       }
       v.displayPriority = .defaultLow
       v.canShowCallout = true

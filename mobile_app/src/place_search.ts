@@ -7,7 +7,10 @@ import type { NativePlaceResult } from './native_bridge.ts';
 import {
   SIGN_CAM_RED_LIGHT,
   SIGN_CAM_SPEED,
+  SIGN_ENTER_KDC,
+  SIGN_EXIT_KDC,
   SIGN_NO_MOTO_AHEAD,
+  SIGN_RAILWAY,
   unitsToLatLon,
 } from './protocol_v2.ts';
 import { parseGoogleMapsUrl } from './route_adapter.ts';
@@ -165,27 +168,16 @@ export async function searchPlacesUnified(params: {
   }
 }
 
-export function upsertSavedPlace(
-  list: SavedPlace[],
-  item: Omit<SavedPlace, 'id'>,
-  max = 12,
-): SavedPlace[] {
-  const nameNorm = item.name.trim().toLowerCase();
-  const existingIdx = list.findIndex(
-    (p) => p.name.trim().toLowerCase() === nameNorm || approxDistM(p.lat, p.lon, item.lat, item.lon) <= 30.0,
-  );
-  const next = [...list];
-  if (existingIdx >= 0) {
-    next[existingIdx] = { ...next[existingIdx], name: item.name.trim(), lat: item.lat, lon: item.lon };
-  } else {
-    next.unshift({
-      id: `saved_${Date.now()}_${Math.round(Math.abs(item.lat * 1000))}`,
-      name: item.name.trim(),
-      lat: item.lat,
-      lon: item.lon,
-    });
-  }
-  return next.slice(0, max);
+/** The saved place at this spot. Position only: two cafes of one chain share a name. */
+export function findSavedPlace(list: SavedPlace[], lat: number, lon: number): SavedPlace | undefined {
+  return list.find((p) => approxDistM(p.lat, p.lon, lat, lon) <= 30.0);
+}
+
+export function upsertSavedPlace(list: SavedPlace[], item: Omit<SavedPlace, 'id'>): SavedPlace[] {
+  const place = { name: item.name.trim(), lat: item.lat, lon: item.lon };
+  const existing = findSavedPlace(list, item.lat, item.lon);
+  if (existing) return list.map((p) => (p === existing ? { ...existing, ...place } : p));
+  return [{ id: `saved_${Date.now()}_${Math.round(Math.abs(item.lat * 1000))}`, ...place }, ...list];
 }
 
 export function removeSavedPlace(list: SavedPlace[], id: string): SavedPlace[] {
@@ -225,10 +217,13 @@ export function encodeRouteCoordsForMap(coords: Array<[number, number]>, maxPts 
   return JSON.stringify(picked);
 }
 
-function alertTitleForType(signType: number, value: number): string {
+export function alertTitle(signType: number, value: number): string {
   if (signType === SIGN_CAM_RED_LIGHT) return 'Camera đèn đỏ';
   if (signType === SIGN_CAM_SPEED) return value > 0 ? `Camera tốc độ ${value}` : 'Camera tốc độ';
   if (signType === SIGN_NO_MOTO_AHEAD) return 'Cấm xe máy';
+  if (signType === SIGN_RAILWAY) return 'Đường sắt';
+  if (signType === SIGN_ENTER_KDC) return 'Vào khu dân cư';
+  if (signType === SIGN_EXIT_KDC) return 'Hết khu dân cư';
   return 'Cảnh báo';
 }
 
@@ -252,7 +247,7 @@ export function selectNearbyAlertsForMap(
         lat: Math.round(la * 1e5) / 1e5,
         lon: Math.round(lo * 1e5) / 1e5,
         type: a.signType,
-        title: alertTitleForType(a.signType, a.value),
+        title: alertTitle(a.signType, a.value),
       });
     }
   }

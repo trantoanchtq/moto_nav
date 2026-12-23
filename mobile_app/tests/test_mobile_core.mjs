@@ -1089,6 +1089,10 @@ function testPlaceSearchAndMapHelpers() {
   check(saved.length === 1 && saved[0].name === 'Nhà mới', 'upsertSavedPlace updates nearby entry');
   saved = upsertSavedPlace(saved, { name: 'Cơ quan', lat: 21.05, lon: 105.82 });
   check(saved.length === 2, 'upsertSavedPlace adds distinct entry');
+  check(upsertSavedPlace(saved, { name: 'Cơ quan', lat: 21.07, lon: 105.84 }).length === 3, 'Two places may share a name');
+  let many = [];
+  for (let i = 0; i < 20; i++) many = upsertSavedPlace(many, { name: `P${i}`, lat: 21 + i * 0.01, lon: 105.8 });
+  check(many.length === 20, 'Saving a new place never drops an old one');
   saved = removeSavedPlace(saved, saved[0].id);
   check(saved.length === 1, 'removeSavedPlace removes by id');
 
