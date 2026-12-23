@@ -548,7 +548,6 @@ export default function App() {
       laneDb.loadJson(hanoiLanesJson);
       signTracker.loadExtraJson(vnExtraSignsJson);
     }
-    signTracker.loadExtraJson(JSON.parse(pinStore.exportExtraSignsJson()));
     if (mnsgBytesRef.current) {
       try {
         signTracker.loadMnsg(mnsgBytesRef.current);
@@ -556,6 +555,7 @@ export default function App() {
         setLastEvent('Dữ liệu biển báo Hà Nội bị lỗi, chỉ dùng biển tự ghim');
       }
     }
+    signTracker.loadExtraJson(JSON.parse(pinStore.exportExtraSignsJson()));
     setHasLivePack(Boolean(activePack));
     setDataSummary(
       `${laneDb.segments.length} đoạn làn, ${signTracker.alerts.length} cảnh báo${activePack ? ' (Wi-Fi)' : ''}`,

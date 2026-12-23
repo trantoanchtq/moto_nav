@@ -1000,6 +1000,24 @@ function testAuditFixes() {
   check(street('Đi thẳng') === 'Đi thẳng', 'No street name keeps the instruction');
   check(street('Rẽ trái vào Phố Huế'.normalize('NFD')) === 'Phố Huế', 'Decomposed Vietnamese must work');
 
+  // F3: one real camera is one alert
+  const cam = (lat, heading_deg) => ({ lat, lon: 105.85, sign_type: SIGN_CAM_RED_LIGHT, value: 0, heading_deg });
+  const tracker = new TrafficSignTracker();
+  tracker.loadExtraJson({ alerts: [cam(21.03, 0), cam(21.0301, 0), cam(21.0301, 180), cam(21.031, 0)] });
+  check(tracker.alerts.length === 3, `11 m apart, same direction = duplicate; got ${tracker.alerts.length}`);
+  // F4: distance without a route uses the real latitude
+  const [ax, ay] = latLonToUnits(21.03 - 200 / 111320, 105.85);
+  const near = tracker.evaluate(ax, ay, 0, 8, null, null, false).alerts[0].distM;
+  check(Math.abs(near - 200) <= 2, `200 m must read 200 m, got ${near}`);
+  // F3b: a pin next to a known camera adds nothing, and undoing it leaves the camera alone
+  const pinned = new TrafficSignTracker();
+  pinned.loadExtraJson({ alerts: [cam(21.03, 65535)] });
+  pinned.loadExtraJson({ alerts: [cam(21.0301, 90)] });
+  check(pinned.alerts.length === 1, 'A pin next to a known camera is a duplicate');
+  const [px, py] = latLonToUnits(21.0301, 105.85);
+  pinned.removeAlert(SIGN_CAM_RED_LIGHT, px, py);
+  check(pinned.evaluate(ax, ay, 0, 8, null, null, false).alerts.length === 1, 'Undoing the pin keeps the camera');
+
   // Subsequent tasks insert tests right above this line
   console.log('[PASS] Audit fixes');
 }

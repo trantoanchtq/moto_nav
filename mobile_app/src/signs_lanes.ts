@@ -19,6 +19,7 @@ import {
   SIGN_LIMIT_RESIDENTIAL,
   SIGN_LIMIT_VERIFIED,
   latLonToUnits,
+  unitsToLatLon,
   type LaneInfoMsg,
   type TrafficSignAlert,
   type TrafficSignMsg,
@@ -229,6 +230,10 @@ export class LaneDatabase {
   }
 }
 
+function metersPerUnitAt(yU: number): number {
+  return 0.5 * Math.max(0.1, Math.cos((unitsToLatLon(0, yU)[0] * Math.PI) / 180.0));
+}
+
 export class TrafficSignTracker {
   speedZones: SpeedZoneEntry[] = [];
   alerts: SignAlertEntry[] = [];
@@ -275,6 +280,35 @@ export class TrafficSignTracker {
     this.alertBuckets.clear();
   }
 
+  private addAlert(a: SignAlertEntry): void {
+    const bx = TrafficSignTracker.bucketCoord(a.x);
+    const by = TrafficSignTracker.bucketCoord(a.y);
+    const maxDistU = 25.0 / metersPerUnitAt(a.y);
+    const maxDist2 = maxDistU * maxDistU;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const idxs = this.alertBuckets.get(`${bx + dx},${by + dy}`);
+        if (!idxs) continue;
+        for (const i of idxs) {
+          const ex = this.alerts[i];
+          if (ex.signType !== a.signType) continue;
+          const ddx = a.x - ex.x;
+          const ddy = a.y - ex.y;
+          if (ddx * ddx + ddy * ddy > maxDist2) continue;
+          if (
+            ex.headingDeg === 65535 ||
+            (a.headingDeg !== 65535 && Math.abs(angDiffDeg(a.headingDeg, ex.headingDeg)) <= 45.0)
+          ) {
+            return;
+          }
+        }
+      }
+    }
+    const idx = this.alerts.length;
+    this.alerts.push(a);
+    this.indexAlert(idx, a);
+  }
+
   loadMnsg(buf: Uint8Array): void {
     const parsed = parseMnsgBinary(buf);
     for (const z of parsed.speedZones) {
@@ -283,9 +317,7 @@ export class TrafficSignTracker {
       this.indexZone(idx, z);
     }
     for (const a of parsed.alerts) {
-      const idx = this.alerts.length;
-      this.alerts.push(a);
-      this.indexAlert(idx, a);
+      this.addAlert(a);
     }
   }
 
@@ -297,9 +329,7 @@ export class TrafficSignTracker {
       this.indexZone(idx, z);
     }
     for (const a of parsed.alerts) {
-      const idx = this.alerts.length;
-      this.alerts.push(a);
-      this.indexAlert(idx, a);
+      this.addAlert(a);
     }
   }
 
@@ -324,7 +354,7 @@ export class TrafficSignTracker {
     sCurM: number | null,
     snapped: boolean,
   ): TrafficSignMsg {
-    const mPerU = route ? route.mPerUnit : 0.491;
+    const mPerU = route ? route.mPerUnit : metersPerUnitAt(yU);
     const bx = TrafficSignTracker.bucketCoord(xU);
     const by = TrafficSignTracker.bucketCoord(yU);
 
