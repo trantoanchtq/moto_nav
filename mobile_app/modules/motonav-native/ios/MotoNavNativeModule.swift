@@ -3,6 +3,7 @@ import CoreBluetooth
 import CoreLocation
 import ExpoModulesCore
 import Foundation
+import MapKit
 import Network
 
 private let kServiceUuid = CBUUID(string: "6e5a0001-7b4e-4f2c-9d1e-56494c494e45")
@@ -192,6 +193,8 @@ public class MotoNavNativeModule: Module {
   private var tcpConn: NWConnection?
   private var tcpReady = false
   private var mnavReader: MnavMappedReader?
+  private var activeSearch: MKLocalSearch?
+  private let geocoder = CLGeocoder()
 
   public func definition() -> ModuleDefinition {
     Name("MotoNavNative")
@@ -403,6 +406,125 @@ public class MotoNavNativeModule: Module {
 
     Function("getMnavTileBase64") { (tx: Int, ty: Int) -> String? in
       return self.mnavReader?.getTileBase64(tx: Int32(tx), ty: Int32(ty))
+    }
+
+    AsyncFunction("searchPlaces") { (query: String, lat: Double, lon: Double, promise: Promise) in
+      let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+      if trimmed.isEmpty {
+        promise.resolve([])
+        return
+      }
+      DispatchQueue.main.async {
+        self.activeSearch?.cancel()
+        let req = MKLocalSearch.Request()
+        req.naturalLanguageQuery = trimmed
+        let centerLat = (abs(lat) <= 85.0 && abs(lon) <= 180.0 && (lat != 0.0 || lon != 0.0)) ? lat : 21.0285
+        let centerLon = (abs(lat) <= 85.0 && abs(lon) <= 180.0 && (lat != 0.0 || lon != 0.0)) ? lon : 105.8542
+        req.region = MKCoordinateRegion(
+          center: CLLocationCoordinate2D(latitude: centerLat, longitude: centerLon),
+          latitudinalMeters: 25000,
+          longitudinalMeters: 25000
+        )
+        let search = MKLocalSearch(request: req)
+        self.activeSearch = search
+        search.start { [weak self] resp, _ in
+          if self?.activeSearch === search { self?.activeSearch = nil }
+          guard let items = resp?.mapItems else {
+            promise.resolve([])
+            return
+          }
+          var out: [[String: Any]] = []
+          for item in items.prefix(8) {
+            let pm = item.placemark
+            let coord = pm.coordinate
+            let title = item.name ?? pm.name ?? trimmed
+            var parts: [String] = []
+            if let st = pm.thoroughfare, !st.isEmpty {
+              if let sub = pm.subThoroughfare, !sub.isEmpty {
+                parts.append("\(sub) \(st)")
+              } else {
+                parts.append(st)
+              }
+            }
+            if let district = pm.subLocality, !district.isEmpty { parts.append(district) }
+            if let city = pm.locality, !city.isEmpty { parts.append(city) }
+            out.append([
+              "title": title,
+              "subtitle": parts.joined(separator: ", "),
+              "lat": coord.latitude,
+              "lon": coord.longitude,
+              "source": "apple",
+            ])
+          }
+          promise.resolve(out)
+        }
+      }
+    }
+
+    AsyncFunction("reverseGeocode") { (lat: Double, lon: Double, promise: Promise) in
+      DispatchQueue.main.async {
+        self.geocoder.cancelGeocode()
+        let loc = CLLocation(latitude: lat, longitude: lon)
+        self.geocoder.reverseGeocodeLocation(loc) { placemarks, _ in
+          guard let pm = placemarks?.first else {
+            promise.resolve("")
+            return
+          }
+          var parts: [String] = []
+          func appendUnique(_ raw: String?) {
+            guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return }
+            if !parts.contains(s) { parts.append(s) }
+          }
+          if let st = pm.thoroughfare, !st.isEmpty {
+            if let sub = pm.subThoroughfare, !sub.isEmpty {
+              appendUnique("\(sub) \(st)")
+            } else {
+              appendUnique(st)
+            }
+          } else {
+            appendUnique(pm.name)
+          }
+          appendUnique(pm.subLocality)
+          appendUnique(pm.locality)
+          promise.resolve(parts.joined(separator: ", "))
+        }
+      }
+    }
+
+    View(MotoNavMapView.self) {
+      Events("onMapTap")
+
+      Prop("centerLat") { (view: MotoNavMapView, value: Double) in
+        view.setCenterLat(value)
+      }
+      Prop("centerLon") { (view: MotoNavMapView, value: Double) in
+        view.setCenterLon(value)
+      }
+      Prop("focusSeq") { (view: MotoNavMapView, value: Int) in
+        view.setFocusSeq(value)
+      }
+      Prop("pinLat") { (view: MotoNavMapView, value: Double) in
+        view.setPinLat(value)
+      }
+      Prop("pinLon") { (view: MotoNavMapView, value: Double) in
+        view.setPinLon(value)
+      }
+      Prop("pinTitle") { (view: MotoNavMapView, value: String) in
+        view.setPinTitle(value)
+      }
+      Prop("routeCoordsJson") { (view: MotoNavMapView, value: String) in
+        view.setRouteCoordsJson(value)
+      }
+      Prop("alertsJson") { (view: MotoNavMapView, value: String) in
+        view.setAlertsJson(value)
+      }
+      Prop("showsUserLocation") { (view: MotoNavMapView, value: Bool) in
+        view.setShowsUserLocation(value)
+      }
+
+      OnViewDidUpdateProps { (view: MotoNavMapView) in
+        view.applyPendingUpdates()
+      }
     }
   }
 

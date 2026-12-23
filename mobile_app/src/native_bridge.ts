@@ -3,7 +3,32 @@
  * Falls back cleanly when running in non-native environments (e.g. Node unit tests).
  */
 
+import type { ComponentType } from 'react';
+import type { StyleProp, ViewStyle } from 'react-native';
+
 export type ActivityMode = 'otherNavigation' | 'automotiveNavigation';
+
+export interface NativePlaceResult {
+  title: string;
+  subtitle: string;
+  lat: number;
+  lon: number;
+  source: 'apple';
+}
+
+export interface MotoNavMapViewProps {
+  style?: StyleProp<ViewStyle>;
+  centerLat: number;
+  centerLon: number;
+  focusSeq: number;
+  pinLat: number;
+  pinLon: number;
+  pinTitle: string;
+  routeCoordsJson: string;
+  alertsJson: string;
+  showsUserLocation: boolean;
+  onMapTap?: (event: { nativeEvent: { lat: number; lon: number } }) => void;
+}
 
 export interface NativeLocationFix {
   tMs: number;
@@ -36,6 +61,8 @@ export interface MotoNavNativeInterface {
   tcpWriteBase64(b64: string): boolean;
   openBundledMap(): { ok: boolean; tileCount: number; datasetVer: number; signsB64?: string | null };
   getMnavTileBase64(tx: number, ty: number): string | null;
+  searchPlaces?(query: string, lat: number, lon: number): Promise<NativePlaceResult[]>;
+  reverseGeocode?(lat: number, lon: number): Promise<string>;
   addListener?(eventName: string, listener: (payload: any) => void): NativeSubscription;
 }
 
@@ -44,6 +71,15 @@ export function loadNativeModule(): MotoNavNativeInterface | null {
     // Dynamic require avoids bundler/Node failure when expo-modules-core is not loaded
     const core = require('expo-modules-core');
     return core.requireOptionalNativeModule('MotoNavNative') as MotoNavNativeInterface | null;
+  } catch {
+    return null;
+  }
+}
+
+export function loadNativeMapView(): ComponentType<MotoNavMapViewProps> | null {
+  try {
+    const core = require('expo-modules-core');
+    return core.requireNativeViewManager('MotoNavNative') as ComponentType<MotoNavMapViewProps>;
   } catch {
     return null;
   }

@@ -13,6 +13,6 @@ Pod::Spec.new do |s|
   s.source         = { :git => '' }
   s.source_files   = '**/*.{h,m,mm,swift}'
   s.resources      = ['Resources/*.mnav', 'Resources/*.bin']
-  s.frameworks     = 'CoreLocation', 'CoreBluetooth', 'Network'
+  s.frameworks     = 'CoreLocation', 'CoreBluetooth', 'Network', 'MapKit'
   s.dependency     'ExpoModulesCore'
 end

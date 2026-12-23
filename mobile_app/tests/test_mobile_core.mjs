@@ -26,7 +26,9 @@ import {
   MSG_ROUTE_CHUNK,
   MSG_TILE,
   SIGN_CAM_RED_LIGHT,
+  SIGN_CAM_SPEED,
   SIGN_ENTER_KDC,
+  SIGN_NO_MOTO_AHEAD,
   SIGN_LIMIT_OVERSPEED,
   SIGN_LIMIT_RESIDENTIAL,
   SIGN_LIMIT_VERIFIED,
@@ -87,6 +89,16 @@ import {
   isLivePackFresh,
   validateLivePack,
 } from '../src/signs_lanes.ts';
+import {
+  classifyDestinationInput,
+  encodeRouteCoordsForMap,
+  parseGoongAutocompleteResponse,
+  parseGoongPlaceDetailResponse,
+  pushRecentDest,
+  removeSavedPlace,
+  selectNearbyAlertsForMap,
+  upsertSavedPlace,
+} from '../src/place_search.ts';
 import { MotoNavSession } from '../src/transport.ts';
 import { MnavNodeReader } from '../src/mnav_reader_node.ts';
 
@@ -1051,6 +1063,56 @@ function testAuditFixes() {
   console.log('[PASS] Audit fixes');
 }
 
+function testPlaceSearchAndMapHelpers() {
+  check(classifyDestinationInput('') === 'empty', 'Empty input');
+  check(classifyDestinationInput('https://maps.app.goo.gl/abc') === 'link_or_coords', 'Maps URL');
+  check(classifyDestinationInput('21.0285, 105.8542') === 'link_or_coords', 'Bare coords');
+  check(classifyDestinationInput('Hồ Hoàn Kiếm') === 'search_query', 'Vietnamese place query');
+
+  const ac = parseGoongAutocompleteResponse({
+    predictions: [{
+      place_id: 'pid_1',
+      description: 'Hồ Hoàn Kiếm, Hoàn Kiếm, Hà Nội',
+      structured_formatting: { main_text: 'Hồ Hoàn Kiếm', secondary_text: 'Hoàn Kiếm, Hà Nội' },
+    }],
+  });
+  check(ac.length === 1 && ac[0].placeId === 'pid_1' && ac[0].title === 'Hồ Hoàn Kiếm', 'Goong autocomplete');
+
+  const det = parseGoongPlaceDetailResponse({
+    result: { name: 'Văn Miếu', formatted_address: '58 Quốc Tử Giám', geometry: { location: { lat: 21.0277, lng: 105.8355 } } },
+  });
+  check(det !== null && Math.abs(det.lat - 21.0277) < 1e-4, 'Goong place detail');
+  check(parseGoongPlaceDetailResponse({ result: {} }) === null, 'Invalid place detail rejected');
+
+  let saved = upsertSavedPlace([], { name: 'Nhà', lat: 21.03, lon: 105.8 });
+  saved = upsertSavedPlace(saved, { name: 'Nhà mới', lat: 21.0301, lon: 105.8 }); // < 30 m -> update in place
+  check(saved.length === 1 && saved[0].name === 'Nhà mới', 'upsertSavedPlace updates nearby entry');
+  saved = upsertSavedPlace(saved, { name: 'Cơ quan', lat: 21.05, lon: 105.82 });
+  check(saved.length === 2, 'upsertSavedPlace adds distinct entry');
+  saved = removeSavedPlace(saved, saved[0].id);
+  check(saved.length === 1, 'removeSavedPlace removes by id');
+
+  let rec = pushRecentDest([], { name: 'A', lat: 21.02, lon: 105.81 });
+  rec = pushRecentDest(rec, { name: 'B', lat: 21.05, lon: 105.82 });
+  rec = pushRecentDest(rec, { name: 'A2', lat: 21.0201, lon: 105.81 }); // < 40 m -> moves to front
+  check(rec.length === 2 && rec[0].name === 'A2', 'pushRecentDest dedups and promotes');
+
+  const longCoords = Array.from({ length: 1000 }, (_, i) => [21.0 + i * 0.0001, 105.8]);
+  const enc = JSON.parse(encodeRouteCoordsForMap(longCoords, 100));
+  check(enc.length === 100 && enc[0][0] === 21.0 && Math.abs(enc[99][0] - 21.0999) < 1e-4, 'encodeRouteCoordsForMap preserves ends');
+
+  const [ax, ay] = latLonToUnits(21.03, 105.85);
+  const [fx, fy] = latLonToUnits(21.15, 105.85);
+  const alertsJson = JSON.parse(selectNearbyAlertsForMap([
+    { x: ax, y: ay, signType: SIGN_CAM_RED_LIGHT, value: 0, headingDeg: 65535 },
+    { x: ax + 100, y: ay, signType: SIGN_NO_MOTO_AHEAD, value: 0, headingDeg: 65535 },
+    { x: ax + 20, y: ay, signType: SIGN_ENTER_KDC, value: 50, headingDeg: 65535 }, // excluded
+    { x: fx, y: fy, signType: SIGN_CAM_SPEED, value: 60, headingDeg: 65535 }, // > 3 km excluded
+  ], 21.03, 105.85, 3000, 50));
+  check(alertsJson.length === 2 && alertsJson[0].type === SIGN_CAM_RED_LIGHT && alertsJson[1].type === SIGN_NO_MOTO_AHEAD, 'selectNearbyAlertsForMap filters and sorts');
+  console.log('[PASS] Place search, saved/recent destinations & MapKit serializers');
+}
+
 async function main() {
   testGoldenParity();
   testNavStateMachine();
@@ -1059,6 +1121,7 @@ async function main() {
   testAuditRegressions();
   testRideFixes();
   testAuditFixes();
+  testPlaceSearchAndMapHelpers();
   if (!UNIT_ONLY) {
     await testLiveSimPcE2E();
     await testRealHanoiSimPcE2E();

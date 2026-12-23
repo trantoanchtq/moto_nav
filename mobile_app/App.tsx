@@ -58,6 +58,7 @@ import {
   MSG_ROUTE_CHUNK,
   SIGN_CAM_RED_LIGHT,
   SIGN_CAM_SPEED,
+  SIGN_NO_MOTO_AHEAD,
   cosLat0Q15,
   latLonToUnits,
   tileIndexOf,
@@ -82,6 +83,18 @@ import {
   type UserSignPin,
   type ValidatedLivePack,
 } from './src/signs_lanes.ts';
+import { MapModal, type MapPin } from './src/MapModal';
+import {
+  classifyDestinationInput,
+  fetchGoongPlaceDetail,
+  pushRecentDest,
+  removeSavedPlace,
+  searchPlacesUnified,
+  upsertSavedPlace,
+  type PlaceSuggestion,
+  type RecentDest,
+  type SavedPlace,
+} from './src/place_search.ts';
 import { MotoNavSession, type TransportLink } from './src/transport.ts';
 import { Button, Card, FONTS, Field, Icon, IconButton, Notice, RIDE, Segmented, Txt, s as ui, useColors } from './src/ui';
 
@@ -101,6 +114,8 @@ interface Prefs {
   autoConnect: boolean;
   dataSyncUrl: string;
   pins: UserSignPin[];
+  savedPlaces: SavedPlace[];
+  recentDests: RecentDest[];
 }
 
 const PREFS_KEY = 'motonav.prefs';
@@ -118,6 +133,8 @@ const DEFAULT_PREFS: Prefs = {
   autoConnect: false,
   dataSyncUrl: '',
   pins: [],
+  savedPlaces: [],
+  recentDests: [],
 };
 
 const BUNDLED_LANES_UPDATED_AT =
@@ -154,6 +171,10 @@ const LINK_OFF: LinkInfo = { link: 'off', text: 'Chưa kết nối' };
 interface ActiveRoute {
   geom: RouteGeometry;
   durationS: number;
+  distanceM: number;
+  coords: Array<[number, number]>;
+  alleySteps: number;
+  roundaboutSteps: number;
   demo: boolean;
 }
 
@@ -196,6 +217,9 @@ export default function App() {
   const [route, setRoute] = useState<ActiveRoute | null>(null);
   const [live, setLive] = useState<Live | null>(null);
   const [demoRunning, setDemoRunning] = useState(false);
+  const [mapModal, setMapModal] = useState<null | 'pick' | 'ride'>(null);
+  const [searchResults, setSearchResults] = useState<PlaceSuggestion[]>([]);
+  const [liveSignSummary, setLiveSignSummary] = useState('');
 
   const [mapSummary, setMapSummary] = useState('Chưa nạp');
   const [dataSummary, setDataSummary] = useState('Chưa nạp');
@@ -230,6 +254,7 @@ export default function App() {
   const lastTripRemRef = useRef(-1);
   const datasetVerRef = useRef(20261217);
   const hadLanesRef = useRef(false);
+  const lastSignSummaryRef = useRef('');
   const demoRunningRef = useRef(false);
   const sessionRef = useRef<MotoNavSession | null>(null);
 
@@ -402,7 +427,15 @@ export default function App() {
     try {
       const norm = await requestRoute(fix, to);
       if (req !== routeReqRef.current) return; // the rider stopped or picked another route meanwhile
-      applyRoute({ geom: toRouteGeometry(++routeIdRef.current, norm), durationS: norm.durationS, demo: false });
+      applyRoute({
+        geom: toRouteGeometry(++routeIdRef.current, norm),
+        durationS: norm.durationS,
+        distanceM: norm.distanceM,
+        coords: norm.coords,
+        alleySteps: norm.alleySteps,
+        roundaboutSteps: norm.roundaboutSteps,
+        demo: false,
+      });
       setNotice(null);
       setLastEvent(`Đã tính lại tuyến, ${fmtDist(norm.distanceM)}`);
     } catch (err) {
@@ -516,9 +549,26 @@ export default function App() {
       hadLanesRef.current = false;
     }
 
-    sess.sendTrafficSign(
-      signTracker.evaluate(est.xU, est.yU, est.headingDeg, est.speedMps, geom, est.sM, est.snapped),
-    );
+    const signMsg = signTracker.evaluate(est.xU, est.yU, est.headingDeg, est.speedMps, geom, est.sM, est.snapped);
+    sess.sendTrafficSign(signMsg);
+    const sigParts: string[] = [];
+    if (signMsg.speedLimitKmh > 0) sigParts.push(`Giới hạn ${signMsg.speedLimitKmh} km/h`);
+    const topA = signMsg.alerts[0];
+    if (topA) {
+      const aLbl =
+        topA.signType === SIGN_CAM_RED_LIGHT ? 'Cam đèn đỏ' :
+        topA.signType === SIGN_CAM_SPEED ? `Cam tốc độ${topA.value ? ' ' + topA.value : ''}` :
+        topA.signType === SIGN_NO_MOTO_AHEAD ? 'Cấm xe máy' :
+        topA.signType === 5 ? 'Đường sắt' :
+        topA.signType === 3 ? 'Vào KDC' :
+        topA.signType === 4 ? 'Hết KDC' : 'Cảnh báo';
+      sigParts.push(`${aLbl} · ${Math.max(0, Math.round(topA.distM))} m`);
+    }
+    const nextSignSummary = sigParts.join(' · ');
+    if (nextSignSummary !== lastSignSummaryRef.current) {
+      lastSignSummaryRef.current = nextSignSummary;
+      setLiveSignSummary(nextSignSummary);
+    }
     sendTripClock(remainingM(sM), false);
   };
 
@@ -704,7 +754,15 @@ export default function App() {
       [{ sTurnM: 3650.0, type: MAN_RIGHT, exitOrMod: 0, street: 'CẦU THĂNG LONG' }],
     );
     routeDestRef.current = null;
-    applyRoute({ geom, durationS: geom.totalM / DEMO_SPEED_MPS, demo: true });
+    applyRoute({
+      geom,
+      durationS: geom.totalM / DEMO_SPEED_MPS,
+      distanceM: geom.totalM,
+      coords: DEMO_CHAIN,
+      alleySteps: 0,
+      roundaboutSteps: 0,
+      demo: true,
+    });
 
     let sM = 0.0;
     let lastMs = Date.now();
@@ -800,31 +858,127 @@ export default function App() {
     syncGps();
   };
 
+  const selectDestCoords = (lat: number, lon: number, label: string) => {
+    setDest({
+      kind: 'exact_pin',
+      lat,
+      lon,
+      addressQuery: label,
+      needsUserConfirm: false,
+      resolvedUrl: `${lat.toFixed(6)}, ${lon.toFixed(6)}`,
+    });
+    setSearchResults([]);
+    setNotice(null);
+    Keyboard.dismiss();
+  };
+
+  const toggleSavedPlace = (place: { name: string; lat: number; lon: number }) => {
+    const existing = prefsRef.current.savedPlaces.find(
+      (s) => Math.abs(s.lat - place.lat) < 0.00035 && Math.abs(s.lon - place.lon) < 0.00035,
+    );
+    if (existing) {
+      setPrefs({ savedPlaces: removeSavedPlace(prefsRef.current.savedPlaces, existing.id) });
+    } else {
+      setPrefs({ savedPlaces: upsertSavedPlace(prefsRef.current.savedPlaces, place) });
+    }
+  };
+
+  const submitDestinationInput = async (raw: string) => {
+    const kind = classifyDestinationInput(raw);
+    if (kind === 'empty') return;
+    if (kind === 'link_or_coords') {
+      setSearchResults([]);
+      await readLink(raw);
+      return;
+    }
+    const req = ++linkReqRef.current;
+    setBusy('link');
+    setNotice(null);
+    try {
+      const refPt = lastFixRef.current?.gpsOk
+        ? [lastFixRef.current.lat, lastFixRef.current.lon]
+        : [21.0285, 105.8542];
+      const list = await searchPlacesUnified({
+        query: raw,
+        nearLat: refPt[0],
+        nearLon: refPt[1],
+        provider: prefsRef.current.provider,
+        goongKey: prefsRef.current.apiKeys.goong,
+        nativeSearch: native?.searchPlaces,
+      });
+      if (req !== linkReqRef.current) return;
+      setSearchResults(list);
+      if (list.length === 0) {
+        setNotice({ text: 'Không tìm thấy địa điểm. Thử nhấn "Chọn trên bản đồ" hoặc dán link Google Maps.' });
+      }
+      Keyboard.dismiss();
+    } catch {
+      if (req === linkReqRef.current) setNotice({ text: 'Lỗi tìm địa điểm. Kiểm tra mạng rồi thử lại.' });
+    } finally {
+      if (req === linkReqRef.current) setBusy(null);
+    }
+  };
+
+  const selectInlineSuggestion = async (item: PlaceSuggestion) => {
+    if (item.lat !== null && item.lon !== null) {
+      selectDestCoords(item.lat, item.lon, item.title);
+      return;
+    }
+    if (item.placeId && prefsRef.current.apiKeys.goong.trim()) {
+      setBusy('link');
+      try {
+        const detail = await fetchGoongPlaceDetail(item.placeId, prefsRef.current.apiKeys.goong);
+        if (detail) {
+          selectDestCoords(detail.lat, detail.lon, detail.title || item.title);
+        } else {
+          setNotice({ text: 'Không lấy được tọa độ điểm này.' });
+        }
+      } catch {
+        setNotice({ text: 'Không lấy được chi tiết địa điểm.' });
+      } finally {
+        setBusy(null);
+      }
+    }
+  };
+
   const editLink = (text: string) => {
     const pasted = text.length - mapsLink.length > 8;
     setMapsLink(text);
     setDest(null);
+    setSearchResults([]);
     linkReqRef.current += 1;
     if (busy === 'route') cancelRouteRequest();
     setBusy(null);
-    if (pasted) void readLink(text);
+    if (pasted && classifyDestinationInput(text) === 'link_or_coords') void readLink(text);
   };
 
-  const startRoute = async () => {
-    if (!dest || dest.lat === null || dest.lon === null) return;
-    if (!prefsRef.current.apiKeys[prefsRef.current.provider].trim()) {
+  const startRoute = async (overridePin?: MapPin, precomputedNorm?: NormalizedRoute) => {
+    const lat = overridePin ? overridePin.lat : dest?.lat ?? null;
+    const lon = overridePin ? overridePin.lon : dest?.lon ?? null;
+    const label = overridePin ? overridePin.title : dest?.addressQuery ?? 'Điểm đến';
+    if (lat === null || lon === null) return;
+    if (!precomputedNorm && !prefsRef.current.apiKeys[prefsRef.current.provider].trim()) {
       setNotice(routeProblem(new Error('Missing key')));
       return;
     }
-    const to: [number, number] = [dest.lat, dest.lon];
+    const to: [number, number] = [lat, lon];
     const req = ++routeReqRef.current;
     setBusy('route');
     setNotice(null);
     try {
-      const norm = await requestRoute(await getFix(), to);
+      const norm = precomputedNorm ?? (await requestRoute(await getFix(), to));
       if (req !== routeReqRef.current) return;
       routeDestRef.current = to;
-      applyRoute({ geom: toRouteGeometry(++routeIdRef.current, norm), durationS: norm.durationS, demo: false });
+      setPrefs({ recentDests: pushRecentDest(prefsRef.current.recentDests, { name: label, lat, lon }) });
+      applyRoute({
+        geom: toRouteGeometry(++routeIdRef.current, norm),
+        durationS: norm.durationS,
+        distanceM: norm.distanceM,
+        coords: norm.coords,
+        alleySteps: norm.alleySteps,
+        roundaboutSteps: norm.roundaboutSteps,
+        demo: false,
+      });
     } catch (err) {
       if (req === routeReqRef.current) setNotice(routeProblem(err));
     } finally {
@@ -842,6 +996,8 @@ export default function App() {
     }
     routeReqRef.current += 1;
     routeDestRef.current = null;
+    lastSignSummaryRef.current = '';
+    setLiveSignSummary('');
     applyRoute(null);
   };
 
@@ -879,7 +1035,16 @@ export default function App() {
   const providerName = PROVIDER_NAME[prefs.provider];
   const hasKey = prefs.apiKeys[prefs.provider].trim() !== '';
   const destText = dest ? destInfo(dest) : null;
+  const destIsSaved =
+    dest?.lat !== null &&
+    dest?.lon !== null &&
+    dest !== null &&
+    prefs.savedPlaces.some(
+      (s) => Math.abs(s.lat - dest.lat!) < 0.00035 && Math.abs(s.lon - dest.lon!) < 0.00035,
+    );
   const canPin = !demoRunning && live?.fix.gpsOk === true;
+  const userLoc: [number, number] | null = live?.fix.gpsOk ? [live.fix.lat, live.fix.lon] : null;
+  const activeCurMan = route ? route.geom.activeManeuver(live?.sM ?? 0) : null;
   const lastPin = prefs.pins[prefs.pins.length - 1];
   const units = live ? latLonToUnits(live.fix.lat, live.fix.lon) : null;
   const linkColor = link.link === 'on' ? c.ok : link.problem ? c.danger : c.ink2;
@@ -928,7 +1093,13 @@ export default function App() {
         ) : null}
 
         {route ? (
-          <RidePanel route={route} live={live} onStop={stopRoute} />
+          <RidePanel
+            route={route}
+            live={live}
+            signSummary={liveSignSummary}
+            onOpenMap={() => setMapModal('ride')}
+            onStop={stopRoute}
+          />
         ) : (
           <View style={st.section}>
             <Txt kind="title">Hôm nay đi đâu?</Txt>
@@ -937,15 +1108,32 @@ export default function App() {
                 accessibilityLabel="Điểm đến"
                 value={mapsLink}
                 onChangeText={editLink}
-                onSubmitEditing={() => void readLink(mapsLink)}
-                placeholder="Dán link Maps hoặc tọa độ"
+                onSubmitEditing={() => void submitDestinationInput(mapsLink)}
+                placeholder="Tìm địa điểm hoặc dán link Google Maps"
                 placeholderTextColor={c.hint}
                 autoCapitalize="none"
                 autoCorrect={false}
                 clearButtonMode="while-editing"
-                returnKeyType="go"
+                returnKeyType="search"
                 style={[st.destInput, { color: c.ink }]}
               />
+              {searchResults.length > 0 ? (
+                <View style={[st.searchBox, { borderColor: c.line }]}>
+                  {searchResults.map((item) => (
+                    <Pressable
+                      key={item.id}
+                      style={[st.searchRow, { borderColor: c.line }]}
+                      onPress={() => void selectInlineSuggestion(item)}
+                    >
+                      <Icon name="place" size={20} color={c.accent} />
+                      <View style={ui.grow}>
+                        <Txt kind="strong" numberOfLines={1}>{item.title}</Txt>
+                        {item.subtitle ? <Txt kind="small" numberOfLines={1}>{item.subtitle}</Txt> : null}
+                      </View>
+                    </Pressable>
+                  ))}
+                </View>
+              ) : null}
               {destText ? (
                 <>
                   <View style={[ui.row, st.destRow, { borderColor: c.line }]}>
@@ -954,19 +1142,36 @@ export default function App() {
                       <Txt kind="strong" numberOfLines={2}>{destText.title}</Txt>
                       <Txt kind="small">{destText.detail}</Txt>
                     </View>
+                    {dest?.lat !== null && dest?.lon !== null && dest ? (
+                      <IconButton
+                        icon={destIsSaved ? 'star' : 'star-border'}
+                        label={destIsSaved ? 'Bỏ lưu điểm đến' : 'Lưu điểm yêu thích'}
+                        onPress={() =>
+                          toggleSavedPlace({
+                            name: destText.title,
+                            lat: dest.lat!,
+                            lon: dest.lon!,
+                          })
+                        }
+                      />
+                    ) : null}
                   </View>
                   {destText.usable ? (
-                    <Button
-                      kind="primary"
-                      icon="navigation"
-                      busy={busy === 'route'}
-                      label={
-                        busy === 'route'
-                          ? live ? 'Đang tìm đường. Chạm để huỷ' : 'Đang chờ GPS. Chạm để huỷ'
-                          : destText.warn ? 'Vẫn dẫn tới đây' : 'Bắt đầu dẫn đường'
-                      }
-                      onPress={busy === 'route' ? cancelRouteRequest : () => void startRoute()}
-                    />
+                    <View style={ui.row}>
+                      <Button icon="map" label="Xem bản đồ" onPress={() => setMapModal('pick')} />
+                      <Button
+                        kind="primary"
+                        icon="navigation"
+                        busy={busy === 'route'}
+                        style={ui.grow}
+                        label={
+                          busy === 'route'
+                            ? live ? 'Đang tìm đường...' : 'Đang chờ GPS...'
+                            : destText.warn ? 'Vẫn dẫn' : 'Dẫn đường'
+                        }
+                        onPress={busy === 'route' ? cancelRouteRequest : () => void startRoute()}
+                      />
+                    </View>
                   ) : null}
                 </>
               ) : (
@@ -977,15 +1182,44 @@ export default function App() {
                     </Txt>
                   </Pressable>
                   <IconButton
-                    icon={busy === 'link' ? 'more-horiz' : 'arrow-upward'}
-                    label="Đọc điểm đến"
+                    icon={busy === 'link' ? 'more-horiz' : 'search'}
+                    label="Tìm hoặc đọc điểm đến"
                     filled
                     disabled={!mapsLink.trim() || busy === 'link'}
-                    onPress={() => void readLink(mapsLink)}
+                    onPress={() => void submitDestinationInput(mapsLink)}
                   />
                 </View>
               )}
+              <Button icon="map" label="Chọn điểm đến trên bản đồ" onPress={() => setMapModal('pick')} />
             </Card>
+
+            {prefs.savedPlaces.length > 0 || prefs.recentDests.length > 0 ? (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={st.chipRow}>
+                {prefs.savedPlaces.map((sp) => (
+                  <Pressable
+                    key={sp.id}
+                    accessibilityRole="button"
+                    style={[st.chip, { backgroundColor: c.card, borderColor: c.line }]}
+                    onPress={() => selectDestCoords(sp.lat, sp.lon, sp.name)}
+                    onLongPress={() => toggleSavedPlace(sp)}
+                  >
+                    <Icon name="star" size={16} color={c.accentText} />
+                    <Txt kind="small" color={c.ink} numberOfLines={1} style={st.chipTxt}>{sp.name}</Txt>
+                  </Pressable>
+                ))}
+                {prefs.recentDests.map((rd, i) => (
+                  <Pressable
+                    key={`rec_${i}_${rd.lat}`}
+                    accessibilityRole="button"
+                    style={[st.chip, { backgroundColor: c.sunk, borderColor: c.line }]}
+                    onPress={() => selectDestCoords(rd.lat, rd.lon, rd.name)}
+                  >
+                    <Icon name="history" size={16} color={c.ink2} />
+                    <Txt kind="small" color={c.ink2} numberOfLines={1} style={st.chipTxt}>{rd.name}</Txt>
+                  </Pressable>
+                ))}
+              </ScrollView>
+            ) : null}
           </View>
         )}
 
@@ -1005,6 +1239,13 @@ export default function App() {
               disabled={!canPin}
               style={st.pinBtn}
               onPress={() => addPin(SIGN_CAM_SPEED, 50, 'Camera tốc độ 50')}
+            />
+            <Button
+              icon="two-wheeler"
+              label="Cấm XM"
+              disabled={!canPin}
+              style={st.pinBtn}
+              onPress={() => addPin(SIGN_NO_MOTO_AHEAD, 0, 'Biển cấm xe máy')}
             />
           </View>
           <Txt kind="small">
@@ -1225,6 +1466,48 @@ export default function App() {
           </ScrollView>
         </SafeAreaView>
       </Modal>
+
+      <MapModal
+        visible={mapModal !== null}
+        inForeground={inForeground}
+        mode={mapModal ?? 'pick'}
+        initialPin={
+          dest?.lat !== null && dest?.lon !== null && dest !== null
+            ? { lat: dest.lat!, lon: dest.lon!, title: destText?.title ?? 'Điểm đến' }
+            : null
+        }
+        userLocation={userLoc}
+        activeRoute={
+          route
+            ? {
+                coords: route.coords,
+                distanceM: route.distanceM,
+                durationS: route.durationS,
+                alleySteps: route.alleySteps,
+                roundaboutSteps: route.roundaboutSteps,
+                turnText: activeCurMan ? `${fmtDist(Math.max(0, activeCurMan.sTurnM - (live?.sM ?? 0)))} · ${activeCurMan.street}` : undefined,
+              }
+            : null
+        }
+        provider={prefs.provider}
+        goongKey={prefs.apiKeys.goong}
+        hasRoutingKey={hasKey}
+        native={native}
+        alerts={signTracker.alerts}
+        savedPlaces={prefs.savedPlaces}
+        onToggleSave={toggleSavedPlace}
+        onPreviewRoute={async (lat, lon) => requestRoute(await getFix(), [lat, lon])}
+        onPickOnly={(picked) => {
+          selectDestCoords(picked.lat, picked.lon, picked.title);
+          setMapModal(null);
+        }}
+        onPickAndStart={(picked, precomputed) => {
+          selectDestCoords(picked.lat, picked.lon, picked.title);
+          setMapModal(null);
+          void startRoute(picked, precomputed);
+        }}
+        onClose={() => setMapModal(null)}
+      />
     </SafeAreaView>
   );
 }
@@ -1239,7 +1522,19 @@ function Stat({ name, value }: { name: string; value: string }) {
   );
 }
 
-function RidePanel({ route, live, onStop }: { route: ActiveRoute; live: Live | null; onStop: () => void }) {
+function RidePanel({
+  route,
+  live,
+  signSummary,
+  onOpenMap,
+  onStop,
+}: {
+  route: ActiveRoute;
+  live: Live | null;
+  signSummary: string;
+  onOpenMap: () => void;
+  onStop: () => void;
+}) {
   const { geom, durationS, demo } = route;
   const sM = live?.sM ?? 0;
   const cur = geom.activeManeuver(sM);
@@ -1293,7 +1588,23 @@ function RidePanel({ route, live, onStop }: { route: ActiveRoute; live: Live | n
         ))}
       </View>
 
-      <Button kind="ride" icon="stop" label={demo ? 'Dừng chạy thử' : 'Kết thúc dẫn đường'} onPress={onStop} />
+      {signSummary ? (
+        <View style={[ui.row, st.signPill, { borderColor: RIDE.line }]}>
+          <Icon name="warning" size={18} color={RIDE.accent} />
+          <Txt kind="small" color={RIDE.ink} numberOfLines={1} style={ui.grow}>{signSummary}</Txt>
+        </View>
+      ) : null}
+
+      <View style={ui.row}>
+        <Button kind="ride" icon="map" label="Xem bản đồ" onPress={onOpenMap} />
+        <Button
+          kind="ride"
+          icon="stop"
+          style={ui.grow}
+          label={demo ? 'Dừng thử' : 'Kết thúc'}
+          onPress={onStop}
+        />
+      </View>
     </View>
   );
 }
@@ -1304,7 +1615,28 @@ const st = StyleSheet.create({
   linkRow: { borderTopWidth: 1, borderBottomWidth: 1, paddingVertical: 14, marginTop: -12 },
   destInput: { fontSize: 17, minHeight: 44, padding: 0 },
   destRow: { borderTopWidth: 1, paddingTop: 16, alignItems: 'flex-start' },
-  pinBtn: { flex: 1, minHeight: 64, paddingHorizontal: 8 },
+  searchBox: { borderTopWidth: 1 },
+  searchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  chipRow: { gap: 8, paddingVertical: 2 },
+  chip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 999,
+    borderWidth: 1,
+    maxWidth: 190,
+  },
+  chipTxt: { flexShrink: 1 },
+  signPill: { borderTopWidth: 1, paddingTop: 12 },
+  pinBtn: { flex: 1, minHeight: 64, paddingHorizontal: 6 },
   host: { flex: 2, minWidth: 0 },
   stat: { flexDirection: 'row', gap: 16, borderBottomWidth: 1, paddingBottom: 12 },
   statValue: { flexShrink: 1, textAlign: 'right', maxWidth: '62%' },
