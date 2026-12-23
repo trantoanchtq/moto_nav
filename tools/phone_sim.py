@@ -41,6 +41,7 @@ from protocol_v2 import (
     LANE_FLAG_DIVIDER,
     LANE_FLAG_UPCOMING,
     LANE_FORBID_MOTO,
+    LANE_MOTO_ONLY,
     LANE_RECOMMENDED,
     MSG_ACK,
     MSG_HELLO,
@@ -205,6 +206,8 @@ class LaneDatabase:
                     b |= LANE_RECOMMENDED
                 if ln.get("brt", False):
                     b |= LANE_BUS_BRT
+                if ln.get("moto_only", False):
+                    b |= LANE_MOTO_ONLY
                 lanes_bytes.append(b)
             flags = LANE_FLAG_DIVIDER if seg.get("has_divider", False) else 0
             self.segments.append({

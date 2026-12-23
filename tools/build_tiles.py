@@ -689,6 +689,156 @@ def load_extra_signs(extra_path: Path) -> tuple[list[dict], list[dict]]:
     return zones, alerts
 
 
+def _parse_lane_tag(val: str | None) -> list[str]:
+    if not val:
+        return []
+    return [part.strip().lower() for part in val.split("|")]
+
+
+def _parse_turn_dirs(turn_token: str) -> list[str]:
+    if not turn_token or turn_token == "none":
+        return ["straight"]
+    dirs: list[str] = []
+    for tok in turn_token.split(";"):
+        t = tok.strip()
+        if t in ("through", "none"):
+            d = "straight"
+        elif t in ("left", "slight_left", "sharp_left", "merge_to_left"):
+            d = "left"
+        elif t in ("right", "slight_right", "sharp_right", "merge_to_right"):
+            d = "right"
+        elif t in ("reverse", "uturn"):
+            d = "uturn"
+        else:
+            continue
+        if d not in dirs:
+            dirs.append(d)
+    return dirs or ["straight"]
+
+
+def _bearing_deg(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    cos_lat = math.cos(math.radians((lat1 + lat2) * 0.5))
+    dx = (lon2 - lon1) * cos_lat
+    dy = lat2 - lat1
+    if dx == 0.0 and dy == 0.0:
+        return 0.0
+    return (math.degrees(math.atan2(dx, dy)) + 360.0) % 360.0
+
+
+def _build_lane_list_for_dir(tags: dict[str, str], suffix: str) -> list[dict] | None:
+    """Build MotoNav lane descriptors from explicit OSM restriction/bus tags; never guess from plain lanes=N."""
+    def get_t(base: str) -> str | None:
+        if suffix:
+            return tags.get(f"{base}{suffix}") or tags.get(base)
+        return tags.get(base)
+
+    moto_v = _parse_lane_tag(get_t("motorcycle:lanes"))
+    bus_v = _parse_lane_tag(get_t("bus:lanes"))
+    psv_v = _parse_lane_tag(get_t("psv:lanes"))
+    mv_v = _parse_lane_tag(get_t("motor_vehicle:lanes"))
+    veh_v = _parse_lane_tag(get_t("vehicle:lanes"))
+    acc_v = _parse_lane_tag(get_t("access:lanes"))
+    # Must have at least one explicit vehicle/bus restriction tag
+    if not any((moto_v, bus_v, psv_v, mv_v, veh_v, acc_v)):
+        return None
+    turn_v = _parse_lane_tag(get_t("turn:lanes"))
+    n_lanes = max(len(x) for x in (moto_v, bus_v, psv_v, mv_v, veh_v, acc_v, turn_v))
+    if n_lanes < 2 or n_lanes > 8:
+        return None
+
+    def at(arr: list[str], i: int) -> str:
+        return arr[i] if i < len(arr) else ""
+
+    lanes: list[dict] = []
+    has_restriction = False
+    for i in range(n_lanes):
+        m = at(moto_v, i)
+        b = at(bus_v, i)
+        p = at(psv_v, i)
+        mv = at(mv_v, i)
+        v = at(veh_v, i)
+        a = at(acc_v, i)
+        dirs = _parse_turn_dirs(at(turn_v, i))
+
+        moto_allowed = True
+        moto_only = False
+        is_brt = False
+        if m in ("no", "forbidden"):
+            moto_allowed = False
+            has_restriction = True
+        elif m in ("designated", "only"):
+            moto_allowed = True
+            moto_only = True
+            has_restriction = True
+        if b in ("designated", "yes") or p in ("designated", "yes"):
+            if mv == "no" or v == "no" or a == "no" or m == "no":
+                is_brt = True
+                moto_allowed = False
+                has_restriction = True
+        if (mv == "no" or v == "no" or a == "no") and m not in ("yes", "designated", "only"):
+            moto_allowed = False
+            has_restriction = True
+
+        lanes.append({
+            "dirs": dirs,
+            "moto": moto_allowed,
+            "moto_only": moto_only,
+            "recommended": moto_allowed,
+            "brt": is_brt,
+        })
+    return lanes if has_restriction else None
+
+
+def extract_osm_lanes_from_way(tags: dict[str, str], pts_ll: list[tuple[float, float]], way_id: int | str = 0) -> list[dict]:
+    """Extract MotoNav lane segments from an OSM way only when explicit vehicle/bus lane tags exist."""
+    if len(pts_ll) < 2:
+        return []
+    oneway = tags.get("oneway") in ("yes", "1", "true") or tags.get("junction") == "roundabout"
+    road_name = tags.get("name", "")
+    has_divider = tags.get("dual_carriageway") == "yes" or oneway
+    out: list[dict] = []
+
+    dirs_to_try: list[tuple[str, str, list[tuple[float, float]]]] = []
+    if oneway:
+        dirs_to_try.append(("fwd", "", pts_ll))
+    else:
+        has_dir_tags = any(k.endswith(":forward") or k.endswith(":backward") for k in tags)
+        if has_dir_tags:
+            dirs_to_try.append(("fwd", ":forward", pts_ll))
+            dirs_to_try.append(("bwd", ":backward", list(reversed(pts_ll))))
+        else:
+            dirs_to_try.append(("fwd", "", pts_ll))
+            dirs_to_try.append(("bwd", "", list(reversed(pts_ll))))
+
+    for dir_label, suffix, ordered_pts in dirs_to_try:
+        lanes = _build_lane_list_for_dir(tags, suffix)
+        if not lanes:
+            continue
+        for idx, (p0, p1) in enumerate(zip(ordered_pts[:-1], ordered_pts[1:])):
+            lat0, lon0 = p0
+            lat1, lon1 = p1
+            seg_len_m = math.hypot((lon1 - lon0) * math.cos(math.radians(lat0)), lat1 - lat0) * 111320.0
+            if seg_len_m < 10.0:
+                continue
+            hdg = int(round(_bearing_deg(lat0, lon0, lat1, lon1))) % 360
+            out.append({
+                "id": f"osm_way_{way_id}_{dir_label}_{idx}",
+                "road": road_name or f"OSM way {way_id}",
+                "start_lat": round(lat0, 6),
+                "start_lon": round(lon0, 6),
+                "end_lat": round(lat1, 6),
+                "end_lon": round(lon1, 6),
+                "heading_deg": hdg,
+                "heading_tol_deg": 40,
+                "radius_m": 25,
+                "warn_ahead_m": 100,
+                "has_divider": has_divider,
+                "source": "osm_lanes_tag",
+                "lanes": lanes,
+            })
+    return out
+
+
 def write_signs_bin(out_path: Path, speed_zones: list[dict], alerts: list[dict], dataset_ver: int = 20261217) -> dict:
     """
     Binary format MNSG v1 (Little-Endian):
@@ -696,6 +846,10 @@ def write_signs_bin(out_path: Path, speed_zones: list[dict], alerts: list[dict],
       Zone (20 B)  : i32 ax | i32 ay | i32 bx | i32 by | u8 limit_kmh | u8 flags | u16 rsv
       Alert (12 B) : i32 x | i32 y | u8 sign_type | u8 value | u16 heading_deg (65535=any)
     """
+    if len(speed_zones) > 65535:
+        raise ValueError(f"MNSG v1 speed_zones overflow u16: {len(speed_zones)} > 65535")
+    if len(alerts) > 65535:
+        raise ValueError(f"MNSG v1 alerts overflow u16: {len(alerts)} > 65535")
     hdr = struct.pack("<4sIIHH", MNSG_MAGIC, MNSG_VERSION, dataset_ver, len(speed_zones), len(alerts))
     buf = bytearray(hdr)
     for z in speed_zones:
@@ -705,6 +859,74 @@ def write_signs_bin(out_path: Path, speed_zones: list[dict], alerts: list[dict],
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(bytes(buf))
     return {"file_bytes": len(buf), "speed_zones": len(speed_zones), "alerts": len(alerts)}
+
+
+def merge_extra_into_signs_bin(
+    base_bin: Path,
+    extra_json: Path,
+    out_bin: Path,
+    dedup_m: float = 25.0,
+    dataset_ver: int | None = None,
+) -> dict:
+    """Safely merge extra community/AI JSON signs into an existing MNSG v1 binary without losing OSM zones."""
+    base = SignsReader(base_bin)
+    zones = list(base.speed_zones)
+    alerts = list(base.alerts)
+    base_z_count = len(zones)
+    base_a_count = len(alerts)
+
+    extra_zones, extra_alerts = load_extra_signs(extra_json)
+    zone_keys = {(z["ax"], z["ay"], z["bx"], z["by"], z["limit"]) for z in zones}
+    added_zones = 0
+    for z in extra_zones:
+        key = (z["ax"], z["ay"], z["bx"], z["by"], z["limit"])
+        if key not in zone_keys:
+            zone_keys.add(key)
+            zones.append(z)
+            added_zones += 1
+
+    # Spatial bucket for fast per-type deduplication (512 units ~ 240m in Hanoi)
+    alert_buckets: dict[tuple[int, int, int], list[tuple[int, int]]] = defaultdict(list)
+    for a in alerts:
+        alert_buckets[(a["sign_type"], a["x"] >> 9, a["y"] >> 9)].append((a["x"], a["y"]))
+
+    added_alerts = 0
+    for a in extra_alerts:
+        st = a["sign_type"]
+        ax, ay = a["x"], a["y"]
+        lat_rad = 2.0 * math.atan(math.exp((ay * 0.5) / 6378137.0)) - math.pi / 2.0
+        m_per_unit = 0.5 * max(0.1, math.cos(lat_rad))
+        thresh_u = dedup_m / m_per_unit
+        thresh_u2 = thresh_u * thresh_u
+        bx, by = ax >> 9, ay >> 9
+        dup = False
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for ox, oy in alert_buckets.get((st, bx + dx, by + dy), ()):
+                    if (ax - ox) ** 2 + (ay - oy) ** 2 <= thresh_u2:
+                        dup = True
+                        break
+                if dup:
+                    break
+            if dup:
+                break
+        if not dup:
+            alerts.append(a)
+            alert_buckets[(st, bx, by)].append((ax, ay))
+            added_alerts += 1
+
+    ver = int(dataset_ver) if dataset_ver is not None else base.dataset_ver
+    info = write_signs_bin(out_bin, zones, alerts, dataset_ver=ver)
+    return {
+        "base_zones": base_z_count,
+        "added_zones": added_zones,
+        "total_zones": len(zones),
+        "base_alerts": base_a_count,
+        "added_alerts": added_alerts,
+        "total_alerts": len(alerts),
+        "file_bytes": info["file_bytes"],
+        "dataset_ver": ver,
+    }
 
 
 class SignsReader:
@@ -813,6 +1035,7 @@ def main():
     parser.add_argument("--out", default=str(Path(__file__).resolve().parents[1] / "tests" / "out" / "hcmc_demo.mnav"))
     parser.add_argument("--signs-out", default="", help="Output signs_city.bin path (default: beside --out)")
     parser.add_argument("--extra-signs", default="", help="Optional CSV/JSON community/AI traffic signs to merge")
+    parser.add_argument("--lanes-out", default="", help="Optional JSON path to export explicit OSM vehicle/bus lane segments")
     parser.add_argument("--stats", action="store_true", help="Benchmark mmap lookup latency")
     args = parser.parse_args()
 
@@ -828,6 +1051,22 @@ def main():
         pbf_p = Path(args.pbf)
         nodes, raw_ways, tagged_nodes = parse_osm_pbf_full(pbf_p, bbox=bbox)
         ways_xy, zones, alerts = extract_from_parsed(nodes, raw_ways, tagged_nodes, bbox=bbox)
+        if args.lanes_out:
+            lane_segs: list[dict] = []
+            for wi, (refs, tags) in enumerate(raw_ways):
+                pts_ll = [nodes[nid] for nid in refs if nid in nodes]
+                lane_segs.extend(extract_osm_lanes_from_way(tags, pts_ll, way_id=wi))
+            lanes_path = Path(args.lanes_out)
+            lanes_path.parent.mkdir(parents=True, exist_ok=True)
+            lanes_path.write_text(
+                json.dumps({
+                    "schema_version": 1,
+                    "note": "Extracted from explicit OSM lane restriction tags",
+                    "segments": lane_segs,
+                }, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            print(f"Built {lanes_path}: {len(lane_segs)} lane segments")
     else:
         ways_xy = generate_demo_hcmc_ways()
         zones, alerts = generate_demo_signs()

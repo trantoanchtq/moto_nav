@@ -13,6 +13,7 @@ import {
   LANE_FLAG_DIVIDER,
   LANE_FLAG_UPCOMING,
   LANE_FORBID_MOTO,
+  LANE_MOTO_ONLY,
   LANE_RECOMMENDED,
   SIGN_LIMIT_OVERSPEED,
   SIGN_LIMIT_RESIDENTIAL,
@@ -167,6 +168,7 @@ export class LaneDatabase {
         if (ln.moto === false) b |= LANE_FORBID_MOTO;
         if (ln.recommended) b |= LANE_RECOMMENDED;
         if (ln.brt) b |= LANE_BUS_BRT;
+        if (ln.moto_only) b |= LANE_MOTO_ONLY;
         lanes.push(b);
       }
       this.segments.push({
@@ -184,6 +186,10 @@ export class LaneDatabase {
         flags: seg.has_divider ? LANE_FLAG_DIVIDER : 0,
       });
     }
+  }
+
+  clear(): void {
+    this.segments.length = 0;
   }
 
   match(xU: number, yU: number, headingDeg: number): LaneInfoMsg | null {
@@ -260,6 +266,13 @@ export class TrafficSignTracker {
       this.alertBuckets.set(k, arr);
     }
     arr.push(idx);
+  }
+
+  clear(): void {
+    this.speedZones = [];
+    this.alerts = [];
+    this.zoneBuckets.clear();
+    this.alertBuckets.clear();
   }
 
   loadMnsg(buf: Uint8Array): void {
@@ -499,4 +512,53 @@ export class UserPinStore {
       2,
     );
   }
+}
+
+export interface ValidatedLivePack {
+  lanes: any;
+  signs: any;
+  updatedAt: string;
+  laneCount: number;
+  alertCount: number;
+  speedZoneCount: number;
+}
+
+/** Validate a fetched hanoi_live_pack.json before saving or hot-reloading into memory. */
+export function validateLivePack(raw: any): ValidatedLivePack {
+  if (!raw || typeof raw !== 'object') {
+    throw new Error('Gói dữ liệu không đúng định dạng JSON');
+  }
+  const lanes = raw.lanes;
+  const signs = raw.signs;
+  if (!lanes || typeof lanes !== 'object' || !Array.isArray(lanes.segments)) {
+    throw new Error('Thiếu danh sách lanes.segments');
+  }
+  if (!signs || typeof signs !== 'object' || !Array.isArray(signs.alerts)) {
+    throw new Error('Thiếu danh sách signs.alerts');
+  }
+  if (signs.speed_zones !== undefined && !Array.isArray(signs.speed_zones)) {
+    throw new Error('signs.speed_zones phải là mảng');
+  }
+  for (const seg of lanes.segments) {
+    if (!seg || typeof seg !== 'object' || !Array.isArray(seg.lanes)) {
+      throw new Error('Mục làn đường không hợp lệ');
+    }
+  }
+  for (const al of signs.alerts) {
+    if (!al || typeof al !== 'object' || typeof al.lat !== 'number' || typeof al.lon !== 'number') {
+      throw new Error('Mục cảnh báo thiếu tọa độ lat/lon');
+    }
+  }
+  return {
+    lanes,
+    signs: {
+      schema_version: Number(signs.schema_version || 1),
+      speed_zones: Array.isArray(signs.speed_zones) ? signs.speed_zones : [],
+      alerts: signs.alerts,
+    },
+    updatedAt: typeof raw.updated_at === 'string' ? raw.updated_at : '',
+    laneCount: lanes.segments.length,
+    alertCount: signs.alerts.length,
+    speedZoneCount: Array.isArray(signs.speed_zones) ? signs.speed_zones.length : 0,
+  };
 }

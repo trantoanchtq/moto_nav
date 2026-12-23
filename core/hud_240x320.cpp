@@ -11,7 +11,6 @@ namespace {
 
 constexpr uint16_t kWhite = rgb565(255, 255, 255);
 constexpr uint16_t kInk = rgb565(28, 27, 25); // text on amber
-constexpr int kLaneBarH = 40;
 
 // One band of the screen plus the drawing calls the HUD needs
 struct Canvas {
@@ -267,7 +266,7 @@ void draw_trip_bar(const Canvas& c, const FrameScene& s, const ThemeColors& th) 
     }
 }
 
-// Lanes: the ones to use are filled with the route colour, the ones motorcycles may not enter are red with an X
+// Lanes: Vietnam R.412/R.415 style plates showing car/bus/moto vehicle icons + direction arrows
 void draw_lane_bar(const Canvas& c, const FrameScene& s, const ThemeColors& th, int y) noexcept {
     const LaneInfoMsg& li = s.lane_info;
     if (!s.has_lane_info || li.count == 0u || li.count > 8u || !c.hits(y, kLaneBarH)) return;
@@ -278,56 +277,94 @@ void draw_lane_bar(const Canvas& c, const FrameScene& s, const ThemeColors& th, 
     if (li.dist_m > 0u) {
         char dist[12];
         std::snprintf(dist, sizeof(dist), "%u m", static_cast<unsigned>(li.dist_m));
-        c.text(c.l + 10, y + 26, kFontVn16, dist, th.hud_text);
-        left = c.l + 18 + width_of(kFontVn16, dist);
+        c.text(c.l + 8, y + 32, kFontVn16, dist, th.hud_text);
+        left = c.l + 14 + width_of(kFontVn16, dist);
     }
     const int count = li.count;
     const int gap = 4;
     int cell_w = (c.r - left - 6 - (count - 1) * gap) / count;
-    if (cell_w > 46) cell_w = 46;
-    const int cell_h = 32;
+    if (cell_w > 50) cell_w = 50;
+    const int cell_h = 44;
     const int top = y + 4;
     const int start = left + (c.r - left - 6 - count * cell_w - (count - 1) * gap) / 2;
+
+    const bool daylight = (s.theme == 1u);
+    const uint16_t col_forbid_bg = rgb565(198, 36, 36);
+    const uint16_t col_rec_bg    = rgb565(18, 98, 206);
+    const uint16_t col_allow_bg  = daylight ? rgb565(222, 232, 246) : rgb565(34, 62, 102);
+    const uint16_t col_allow_fg  = daylight ? rgb565(22, 54, 108) : kWhite;
 
     for (int i = 0; i < count; ++i) {
         const uint8_t e = li.lanes[i];
         const bool forbid = (e & LANE_FORBID_MOTO) != 0u;
         const bool rec = !forbid && (e & LANE_RECOMMENDED) != 0u;
+        const bool bus_brt = (e & LANE_BUS_BRT) != 0u;
         const int x = start + i * (cell_w + gap);
         const int mx = x + cell_w / 2;
-        const int my = top + cell_h / 2;
-        c.round_rect(x, top, cell_w, cell_h, 6, forbid ? th.hud_danger : rec ? th.hud_accent : th.hud_border);
-        if (!forbid && !rec) c.round_rect(x + 1, top + 1, cell_w - 2, cell_h - 2, 5, th.bg);
-        if ((e & LANE_BUS_BRT) != 0u) c.rect(x + 6, top + 2, cell_w - 12, 3, th.hud_warn);
+
+        const uint16_t border_col = (forbid || rec) ? kWhite : th.hud_border;
+        const uint16_t fill_col   = forbid ? col_forbid_bg : rec ? col_rec_bg : col_allow_bg;
+        const uint16_t fg_col     = (forbid || rec) ? kWhite : col_allow_fg;
+
+        c.round_rect(x, top, cell_w, cell_h, 6, border_col);
+        c.round_rect(x + 1, top + 1, cell_w - 2, cell_h - 2, 5, fill_col);
+        if (bus_brt) c.rect(x + 6, top + 2, cell_w - 12, 2, th.hud_warn);
 
         const auto line = [&](int x0, int y0, int x1, int y1, uint16_t col) noexcept {
-            draw_capsule_band(c.px, c.w, c.y0, c.h, x0 * 16, y0 * 16, x1 * 16, y1 * 16, 22, col, c.swap);
+            draw_capsule_band(c.px, c.w, c.y0, c.h, x0 * 16, y0 * 16, x1 * 16, y1 * 16, 18, col, c.swap);
         };
+        const auto mask = [&](int ix, int iy, const MaskIcon& ic, uint16_t col) noexcept {
+            draw_mask_icon_band(c.px, c.w, c.y0, c.h, ix, iy, ic, col, c.swap);
+        };
+
         if (forbid) {
-            const int r = (cell_w >= 30) ? 6 : 4;
-            line(mx - r, my - r + 1, mx + r, my + r + 1, kWhite);
-            line(mx + r, my - r + 1, mx - r, my + r + 1, kWhite);
+            if (bus_brt) {
+                mask(mx - kLaneIconBus.w / 2, top + 4, kLaneIconBus, fg_col);
+            } else if (cell_w >= 26) {
+                mask(mx - kLaneIconCar.w / 2, top + 5, kLaneIconCar, fg_col);
+            } else {
+                mask(mx - kLaneIconCarSm.w / 2, top + 6, kLaneIconCarSm, fg_col);
+            }
+            const int my_x = top + 30;
+            const int r = (cell_w >= 30) ? 5 : 4;
+            line(mx - r, my_x - r, mx + r, my_x + r, fg_col);
+            line(mx + r, my_x - r, mx - r, my_x + r, fg_col);
         } else {
-            const uint16_t col = rec ? th.on_accent : th.hud_text;
-            const auto head = [&](int tx, int ty, int dx, int dy) noexcept { // tip + direction, 6 px long
+            if (bus_brt) {
+                mask(mx - kLaneIconBus.w / 2, top + 4, kLaneIconBus, fg_col);
+            } else if ((e & LANE_MOTO_ONLY) != 0u) {
+                if (cell_w >= 26) {
+                    mask(mx - kLaneIconMoto.w / 2, top + 4, kLaneIconMoto, fg_col);
+                } else {
+                    mask(mx - kLaneIconMotoSm.w / 2, top + 5, kLaneIconMotoSm, fg_col);
+                }
+            } else if (cell_w >= 36) {
+                mask(mx - 15, top + 6, kLaneIconCarSm, fg_col);
+                mask(mx + 1,  top + 6, kLaneIconMotoSm, fg_col);
+            } else {
+                mask(mx - kLaneIconMotoSm.w / 2, top + 5, kLaneIconMotoSm, fg_col);
+            }
+
+            const auto head = [&](int tx, int ty, int dx, int dy) noexcept {
                 draw_triangle_band(c.px, c.w, c.y0, c.h, tx * 16, ty * 16,
-                                   (tx - dx * 6 - dy * 5) * 16, (ty - dy * 6 + dx * 5) * 16,
-                                   (tx - dx * 6 + dy * 5) * 16, (ty - dy * 6 - dx * 5) * 16, col, c.swap);
+                                   (tx - dx * 5 - dy * 4) * 16, (ty - dy * 5 + dx * 4) * 16,
+                                   (tx - dx * 5 + dy * 4) * 16, (ty - dy * 5 - dx * 4) * 16, fg_col, c.swap);
             };
             const bool go_l = (e & LANE_DIR_LEFT) != 0u;
             const bool go_r = (e & LANE_DIR_RIGHT) != 0u;
             const bool go_u = (e & LANE_DIR_UTURN) != 0u;
             const bool go_s = (e & LANE_DIR_STRAIGHT) != 0u || (!go_l && !go_r && !go_u);
-            // Side arrows leave from a stem that moves away from them, so both stay inside narrow cells
-            const int reach = (cell_w / 2 - 4 < 14) ? cell_w / 2 - 4 : 14;
-            const int sx = mx + ((go_l || go_u) && !go_r ? 4 : 0) - (go_r && !go_l && !go_u ? 4 : 0);
-            const int bend = go_s ? my + 4 : my - 3;
-            line(sx, top + cell_h - 6, sx, go_s ? top + 10 : bend, col);
-            if (go_s) head(sx, top + 4, 0, -1);
-            if (go_l) { line(sx, bend, mx - reach + 5, bend, col); head(mx - reach, bend, -1, 0); }
-            if (go_r) { line(sx, bend, mx + reach - 5, bend, col); head(mx + reach, bend, 1, 0); }
-            if (go_u) { line(sx, bend, sx - 10, bend, col); line(sx - 10, bend, sx - 10, my + 5, col); head(sx - 10, my + 11, 0, 1); }
+            const int ay = top + 30;
+            const int reach = (cell_w / 2 - 4 < 12) ? (cell_w / 2 - 4) : 12;
+            const int sx = mx + ((go_l || go_u) && !go_r ? 3 : 0) - (go_r && !go_l && !go_u ? 3 : 0);
+            const int bend = go_s ? (ay + 2) : (ay - 2);
+            line(sx, top + 39, sx, go_s ? (top + 24) : bend, fg_col);
+            if (go_s) head(sx, top + 20, 0, -1);
+            if (go_l) { line(sx, bend, mx - reach + 4, bend, fg_col); head(mx - reach, bend, -1, 0); }
+            if (go_r) { line(sx, bend, mx + reach - 4, bend, fg_col); head(mx + reach, bend, 1, 0); }
+            if (go_u) { line(sx, bend, sx - 8, bend, fg_col); line(sx - 8, bend, sx - 8, ay + 5, fg_col); head(sx - 8, ay + 9, 0, 1); }
         }
+
         // Hard divider between the lanes motorcycles may use and the ones they may not
         if ((li.flags & LANE_FLAG_DIVIDER) != 0u && i + 1 < count &&
             forbid != ((li.lanes[i + 1] & LANE_FORBID_MOTO) != 0u)) {
@@ -429,7 +466,7 @@ void draw_big_arrow(const Canvas& c, const FrameScene& s, const ThemeColors& th)
     const Distance d = format_distance(s.pose.dist_to_turn_m);
     const int num_w = width_of(kFontHud72, d.num);
     const int x = cx - (num_w + 7 + width_of(kFontVn22, d.unit)) / 2;
-    const int base = c.t + (lanes ? 176 : 218);
+    const int base = c.t + (lanes ? 168 : 218);
     c.text(x, base, kFontHud72, d.num, th.hud_text);
     c.text(x + num_w + 7, base, kFontVn22, d.unit, th.hud_text);
 

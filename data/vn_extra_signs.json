@@ -1,30 +1,18 @@
 {
   "schema_version": 1,
-  "note": "Vietnam community/AI traffic signs & speed limits. Verified template corridors marked template_verify_on_road.",
+  "note": "Vietnam traffic signs & Hanoi AI cameras. Intersection coordinates are resolved exclusively from real OpenStreetMap street crossings (source=osm_overpass_intersection). Demo entries preserved.",
   "speed_zones": [
     {
       "id": "demo_speed_50",
       "road": "Đoạn mô phỏng giới hạn 50 km/h (KDC)",
-      "start_lat": 10.78340,
-      "start_lon": 106.70500,
-      "end_lat": 10.78590,
-      "end_lon": 106.70530,
+      "start_lat": 10.7834,
+      "start_lon": 106.705,
+      "end_lat": 10.7859,
+      "end_lon": 106.7053,
       "speed_limit_kmh": 50,
       "in_residential": true,
       "verified": true,
       "source": "demo_simulation"
-    },
-    {
-      "id": "hn_pham_van_dong_speed60",
-      "road": "Đường Phạm Văn Đồng (làn cơ giới/hỗn hợp)",
-      "start_lat": 21.04680,
-      "start_lon": 105.78270,
-      "end_lat": 21.07420,
-      "end_lon": 105.78590,
-      "speed_limit_kmh": 60,
-      "in_residential": true,
-      "verified": false,
-      "source": "template_verify_on_road"
     }
   ],
   "alerts": [
@@ -33,7 +21,7 @@
       "sign_type": 3,
       "value": 50,
       "lat": 10.78415,
-      "lon": 106.70500,
+      "lon": 106.705,
       "heading_deg": 0,
       "source": "demo_simulation"
     },
@@ -41,19 +29,2179 @@
       "id": "demo_cam_red_light",
       "sign_type": 1,
       "value": 0,
-      "lat": 10.78460,
-      "lon": 106.70500,
+      "lat": 10.7846,
+      "lon": 106.705,
       "heading_deg": 0,
       "source": "demo_simulation"
     },
     {
-      "id": "hn_pvd_cam_speed",
+      "id": "hn_ai_giang_vo_cat_linh",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.029569,
+      "lon": 105.827351,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Giảng Võ – Cát Linh",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_giang_vo_lang_ha",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.023364,
+      "lon": 105.819775,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Giảng Võ – Láng Hạ",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_giang_vo_tran_huy_lieu",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.026394,
+      "lon": 105.823059,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Giảng Võ – Trần Huy Liệu",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_dien_bien_phu_tran_phu",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.030708,
+      "lon": 105.841049,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Điện Biên Phủ – Trần Phú",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_dien_bien_phu_nguyen_tri_phuong",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.031388,
+      "lon": 105.840389,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Điện Biên Phủ – Nguyễn Tri Phương",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_phan_dinh_phung_hang_cot",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.039898,
+      "lon": 105.847176,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Phan Đình Phùng – Hàng Cót",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_o_cho_dua",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.018878,
+      "lon": 105.830153,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Ô Chợ Dừa (Khâm Thiên – Tôn Đức Thắng)",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_xa_dan_pham_ngoc_thach",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.011055,
+      "lon": 105.837002,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Xã Đàn – Phạm Ngọc Thạch",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_dai_co_viet_giai_phong",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.007678,
+      "lon": 105.841475,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Đại Cồ Việt – Giải Phóng",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_dai_co_viet_pho_hue",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.008805,
+      "lon": 105.851419,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Đại Cồ Việt – Phố Huế",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_lang_ha_thai_ha",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.016511,
+      "lon": 105.815006,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Láng Hạ – Thái Hà",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_lang_ha_lang",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.010856,
+      "lon": 105.811031,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Láng Hạ – Đường Láng",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_thai_ha_chua_boc",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.009406,
+      "lon": 105.824361,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Thái Hà – Chùa Bộc",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_tay_son_chua_boc",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.0092,
+      "lon": 105.824508,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Tây Sơn – Chùa Bộc",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_nct_lang",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.015511,
+      "lon": 105.804986,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Nguyễn Chí Thanh – Đường Láng",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_nct_kim_ma",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.030203,
+      "lon": 105.812894,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Nguyễn Chí Thanh – Kim Mã",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_kim_ma_nui_truc",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.031313,
+      "lon": 105.821635,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Kim Mã – Núi Trúc",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_hoang_cau_la_thanh",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.021164,
+      "lon": 105.82584,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Hoàng Cầu – Đê La Thành",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_xuan_thuy_nps",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.036372,
+      "lon": 105.789652,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Xuân Thủy – Nguyễn Phong Sắc",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_cau_giay_lang",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.029904,
+      "lon": 105.801652,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Cầu Giấy – Đường Láng",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_pham_hung_xuan_thuy",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.036275,
+      "lon": 105.78088,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Phạm Hùng – Xuân Thủy",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_pham_hung_me_tri",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.017483,
+      "lon": 105.781997,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Phạm Hùng – Mễ Trì",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_pham_hung_tdh",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.00554,
+      "lon": 105.792015,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Phạm Hùng – Trần Duy Hưng",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_pvd_hqv",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.046142,
+      "lon": 105.781276,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Phạm Văn Đồng – Hoàng Quốc Việt",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_pvd_co_nhue",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.05918,
+      "lon": 105.782905,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Phạm Văn Đồng – Cổ Nhuế",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_pvd_xuan_dinh",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.077345,
+      "lon": 105.787319,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Phạm Văn Đồng – Xuân Đỉnh",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_pvd_tan_xuan",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.077979,
+      "lon": 105.7869,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Phạm Văn Đồng – Tân Xuân",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_vcc_xuan_la",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.064821,
+      "lon": 105.805887,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Võ Chí Công – Xuân La",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_vcc_nguyen_hoang_ton",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.070437,
+      "lon": 105.809017,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Võ Chí Công – Nguyễn Hoàng Tôn",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_au_co_lac_long_quan",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.081214,
+      "lon": 105.818082,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Âu Cơ – Lạc Long Quân",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_llq_hoang_hoa_tham",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.047563,
+      "lon": 105.80604,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Lạc Long Quân – Hoàng Hoa Thám",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_lvl_khuat_duy_tien",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 20.999545,
+      "lon": 105.797067,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Lê Văn Lương – Khuất Duy Tiến",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_lvl_hoang_dao_thuy",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.005326,
+      "lon": 105.804684,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Lê Văn Lương – Hoàng Đạo Thúy",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_kdt_tran_duy_hung",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.005376,
+      "lon": 105.791744,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Khuất Duy Tiến – Trần Duy Hưng",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_kdt_nguyen_trai",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 20.991586,
+      "lon": 105.803251,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Khuất Duy Tiến – Nguyễn Trãi",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_nga_tu_so",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.003044,
+      "lon": 105.820338,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Ngã Tư Sở (Nguyễn Trãi – Trường Chinh)",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_nga_tu_vong",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 20.997779,
+      "lon": 105.841282,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Ngã Tư Vọng (Trường Chinh – Giải Phóng)",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_giai_phong_kim_dong",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 20.983679,
+      "lon": 105.841046,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Giải Phóng – Kim Đồng",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_giai_phong_ngoc_hoi",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 20.965901,
+      "lon": 105.841983,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Giải Phóng – Ngọc Hồi",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_nvc_nguyen_son",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.046833,
+      "lon": 105.878196,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Nguyễn Văn Cừ – Nguyễn Sơn",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "hn_ai_co_linh_dam_quang_trung",
+      "sign_type": 1,
+      "value": 0,
+      "lat": 21.027092,
+      "lon": 105.896456,
+      "heading_deg": 65535,
+      "note": "Camera AI/đèn đỏ Cổ Linh – Đàm Quang Trung",
+      "source": "osm_overpass_intersection"
+    },
+    {
+      "id": "osm_cam_13995843722",
       "sign_type": 2,
-      "value": 60,
-      "lat": 21.05850,
-      "lon": 105.78410,
-      "heading_deg": 7,
-      "source": "template_verify_on_road"
+      "value": 0,
+      "lat": 21.066467,
+      "lon": 105.906316,
+      "heading_deg": 65535,
+      "source": "osm_overpass_camera"
+    },
+    {
+      "id": "mly_2066861587394789",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.03552,
+      "lon": 105.753161,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing--g4",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_976824797402984",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.018967,
+      "lon": 105.74425,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_678247494631860",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.019813,
+      "lon": 105.743864,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_784661924216282",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.022186,
+      "lon": 105.744771,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1772441907026966",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.018296,
+      "lon": 105.744014,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1295525848795765",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.019152,
+      "lon": 105.743832,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing--g4",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_724711515856597",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.017725,
+      "lon": 105.743247,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_499100492957648",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.022397,
+      "lon": 105.74601,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1021126502276076",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.978901,
+      "lon": 105.745533,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1258642138527097",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.954246,
+      "lon": 105.75433,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_368362142265110",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.958574,
+      "lon": 105.746723,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_882003280102045",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.95891,
+      "lon": 105.747136,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing--g4",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_702543246151012",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.043581,
+      "lon": 105.755886,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_3735366850098700",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.043536,
+      "lon": 105.757125,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_295822223447062",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.05013,
+      "lon": 105.763605,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1400011614633516",
+      "sign_type": 4,
+      "value": 0,
+      "lat": 21.060268,
+      "lon": 105.77324,
+      "heading_deg": 65535,
+      "mapillary_value": "information--end-of-built-up-area--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_683057301438635",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.051211,
+      "lon": 105.763637,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1419889702384370",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.050771,
+      "lon": 105.7636,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_638530882236734",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.062515,
+      "lon": 105.768406,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_638530902236732",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.0626,
+      "lon": 105.767725,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1707841266308594",
+      "sign_type": 7,
+      "value": 0,
+      "lat": 21.047096,
+      "lon": 105.764582,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--uneven-road--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_549425384107124",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.037118,
+      "lon": 105.75734,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_4016430308677268",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 21.026097,
+      "lon": 105.758638,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-motorcycles--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_681304507301385",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.007704,
+      "lon": 105.767967,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_661726079172332",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.003883,
+      "lon": 105.772043,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1302367157949290",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 20.971588,
+      "lon": 105.774967,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-motorcycles--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_330490976607114",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.95396,
+      "lon": 105.757222,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_360138886706190",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.953439,
+      "lon": 105.757334,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_362842129572241",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.954977,
+      "lon": 105.755017,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_680931157961055",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.954692,
+      "lon": 105.754663,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing--g4",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_312915686995319",
+      "sign_type": 7,
+      "value": 0,
+      "lat": 21.090626,
+      "lon": 105.785894,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--uneven-road--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_296154815457081",
+      "sign_type": 7,
+      "value": 0,
+      "lat": 21.090972,
+      "lon": 105.78598,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--uneven-road--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_2117741768732751",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 21.077092,
+      "lon": 105.794756,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-motorcycles--g2",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_106188892544856",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 21.081527,
+      "lon": 105.788695,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-motorcycles--g2",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1782153222332795",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 21.05003,
+      "lon": 105.789145,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-motorcycles--g2",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_2809883849198104",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 21.049885,
+      "lon": 105.789333,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-motorcycles--g2",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1754801958723923",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.063677,
+      "lon": 105.783829,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_232142662842673",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.050701,
+      "lon": 105.78126,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1931228973705975",
+      "sign_type": 7,
+      "value": 0,
+      "lat": 21.044888,
+      "lon": 105.780879,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--uneven-road--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_677560265317584",
+      "sign_type": 7,
+      "value": 0,
+      "lat": 21.025526,
+      "lon": 105.788845,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--uneven-road--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1129955005602576",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 21.040507,
+      "lon": 105.781034,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-motorcycles--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_737081199166573",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 21.03142,
+      "lon": 105.779575,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-motorcycles--g2",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1659781678067375",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.032987,
+      "lon": 105.779961,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_723525820074519",
+      "sign_type": 7,
+      "value": 0,
+      "lat": 21.025301,
+      "lon": 105.788936,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--uneven-road--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1207641800689267",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 21.031655,
+      "lon": 105.779795,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-motorcycles--g2",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_939363875144309",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 21.004614,
+      "lon": 105.792321,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-motorcycles--g2",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1094745412258238",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 21.007955,
+      "lon": 105.790309,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-motorcycles--g2",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_699757505783289",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 21.002491,
+      "lon": 105.794295,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-motorcycles--g2",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_805598132031140",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 21.003853,
+      "lon": 105.791366,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-motorcycles--g2",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_756826276791412",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 21.004274,
+      "lon": 105.791795,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-motorcycles--g2",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_752892577480785",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 21.020138,
+      "lon": 105.780686,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-mopeds-or-bicycles--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_700756826208548",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 21.006217,
+      "lon": 105.795003,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-mopeds-or-bicycles--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1980722229337284",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 21.01118,
+      "lon": 105.78561,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-mopeds-or-bicycles--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1228744575516527",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 21.019648,
+      "lon": 105.783008,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-mopeds-or-bicycles--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1067366352097019",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 21.020289,
+      "lon": 105.781801,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-mopeds-or-bicycles--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_182352927099220",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 21.003102,
+      "lon": 105.780761,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-motorcycles--g2",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_457001123844613",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.00207,
+      "lon": 105.781286,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_667848562812563",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 21.002311,
+      "lon": 105.794472,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-motorcycles--g2",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_535177009048934",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.998665,
+      "lon": 105.785084,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1075195310686019",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.964936,
+      "lon": 105.798313,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_996127525673021",
+      "sign_type": 7,
+      "value": 0,
+      "lat": 21.077693,
+      "lon": 105.820307,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--uneven-road--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1405182180422624",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.074049,
+      "lon": 105.807347,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_6810116685772406",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.074875,
+      "lon": 105.802347,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_928154225591039",
+      "sign_type": 7,
+      "value": 0,
+      "lat": 21.06247,
+      "lon": 105.803339,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--uneven-road--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1725603954753558",
+      "sign_type": 7,
+      "value": 0,
+      "lat": 21.06214,
+      "lon": 105.802674,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--uneven-road--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1740406116473241",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.043937,
+      "lon": 105.80622,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_578403141726220",
+      "sign_type": 7,
+      "value": 0,
+      "lat": 21.062385,
+      "lon": 105.803066,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--uneven-road--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1205938697899105",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.045894,
+      "lon": 105.806118,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_291685947036036",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.047116,
+      "lon": 105.80585,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_626008546385551",
+      "sign_type": 7,
+      "value": 0,
+      "lat": 21.062235,
+      "lon": 105.804015,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--uneven-road--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1294455078745152",
+      "sign_type": 7,
+      "value": 0,
+      "lat": 21.028996,
+      "lon": 105.804375,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--dip--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1014366033998454",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.027058,
+      "lon": 105.798876,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1494055801556430",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.026793,
+      "lon": 105.808028,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_644841554533610",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.029672,
+      "lon": 105.80121,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1356457141949648",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.034344,
+      "lon": 105.805582,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_592718153300950",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.027529,
+      "lon": 105.799091,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_300027356153401",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 20.993817,
+      "lon": 105.80165,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-motorcycles--g2",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_27959903646990088",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 20.989014,
+      "lon": 105.804863,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-motorcycles--g2",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1462877915040869",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 20.993822,
+      "lon": 105.801403,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-motorcycles--g2",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1450857265254208",
+      "sign_type": 7,
+      "value": 0,
+      "lat": 20.981426,
+      "lon": 105.820039,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--dip--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_9488342784612330",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 21.060708,
+      "lon": 105.831487,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-motorcycles--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1138095921670406",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.027734,
+      "lon": 105.841432,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1052431850245997",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.028656,
+      "lon": 105.841818,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing--g4",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_2057541074408224",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.031009,
+      "lon": 105.820634,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_938400185062808",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.031585,
+      "lon": 105.82292,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1418991972816635",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.02834,
+      "lon": 105.841497,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing--g4",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1160913249387035",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.028671,
+      "lon": 105.841464,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_808548773131765",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 21.029136,
+      "lon": 105.831792,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-motorcycles--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1103573572298305",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.018912,
+      "lon": 105.841228,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1249181150173480",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.003538,
+      "lon": 105.841148,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing--g4",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_3088117834687347",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.008671,
+      "lon": 105.841293,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_752601770763717",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.007454,
+      "lon": 105.841405,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_792175479997697",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.004374,
+      "lon": 105.841132,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_314819257886271",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.018801,
+      "lon": 105.840622,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_814435044453515",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.007855,
+      "lon": 105.841599,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1524175565686907",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.003408,
+      "lon": 105.840847,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing--g4",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1365367414824772",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.004169,
+      "lon": 105.840966,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1266065547958800",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.008911,
+      "lon": 105.841218,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_30718426844468777",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.010043,
+      "lon": 105.841298,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1307184184093927",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.009793,
+      "lon": 105.841271,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_2494051520956699",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.01462,
+      "lon": 105.841346,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1285079796152186",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.008305,
+      "lon": 105.840901,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1635464073807438",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.018932,
+      "lon": 105.840955,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing--g4",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_629877306062341",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 21.006042,
+      "lon": 105.832329,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-mopeds-or-bicycles--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1239365687662282",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.00799,
+      "lon": 105.840708,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_29760630166884521",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.008095,
+      "lon": 105.841577,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1205382821631354",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.985974,
+      "lon": 105.840907,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_539910419038259",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 21.002456,
+      "lon": 105.822174,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-motorcycles--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1500113574310640",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.986394,
+      "lon": 105.840901,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1692172981335817",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.99874,
+      "lon": 105.841094,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1847662282675451",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.999321,
+      "lon": 105.8411,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_3038199226348608",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.997653,
+      "lon": 105.840976,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing--g4",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1130117962341819",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.991263,
+      "lon": 105.841019,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1443252473553047",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.983064,
+      "lon": 105.840633,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1194993279104508",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.989389,
+      "lon": 105.840982,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_526876506712078",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.00185,
+      "lon": 105.840976,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing--g4",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1571089993876361",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.996166,
+      "lon": 105.841126,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_610916811238130",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.987221,
+      "lon": 105.840933,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_703703759374813",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.999076,
+      "lon": 105.841041,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1827206521567725",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.998339,
+      "lon": 105.841084,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1632044724874190",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.987541,
+      "lon": 105.841057,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_669566172095825",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.998094,
+      "lon": 105.841159,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing--g4",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_709764625312706",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.993561,
+      "lon": 105.841051,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing--g4",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1383497892758768",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.002105,
+      "lon": 105.841132,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1611925906155059",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.990882,
+      "lon": 105.836974,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1018860113736132",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 20.998344,
+      "lon": 105.839748,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-motorcycles--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_2147910562390873",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.98687,
+      "lon": 105.840649,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_903270288442805",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.998465,
+      "lon": 105.841293,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing--g4",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1140275157894200",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.990872,
+      "lon": 105.840821,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_751115370137234",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.983509,
+      "lon": 105.840831,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1096055934962270",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.984501,
+      "lon": 105.84089,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_689937896480636",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.990326,
+      "lon": 105.840933,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_400880802497698",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.984837,
+      "lon": 105.840654,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1758072978113989",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.970351,
+      "lon": 105.84096,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_3967725863486782",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.978761,
+      "lon": 105.840815,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1259872618648814",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.969454,
+      "lon": 105.841759,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1606409550761714",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.972916,
+      "lon": 105.840735,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1239175321320933",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.970151,
+      "lon": 105.840359,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_9891198367608579",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 20.96962,
+      "lon": 105.829727,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-motorcycles--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_907608048164355",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.972325,
+      "lon": 105.840719,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing--g4",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_3879747632338557",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.976182,
+      "lon": 105.840644,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1833715234104634",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.965437,
+      "lon": 105.841743,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing--g4",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_722917842795543",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.96433,
+      "lon": 105.841813,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_300436646346894",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.971839,
+      "lon": 105.840724,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1268492214109205",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.972149,
+      "lon": 105.840193,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_666850419325051",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.961395,
+      "lon": 105.842248,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_3730025527279669",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.961224,
+      "lon": 105.841904,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_2191715661022513",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.960708,
+      "lon": 105.841995,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing--g4",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1784203285354444",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.095897,
+      "lon": 105.850852,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_399376912692896",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.029121,
+      "lon": 105.842473,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1553024148745827",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.029041,
+      "lon": 105.842795,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing--g4",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1197418682403597",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 20.997192,
+      "lon": 105.843063,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-motorcycles--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1128796599156220",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 20.965502,
+      "lon": 105.848444,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-motorcycles--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_589148727593369",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 20.965287,
+      "lon": 105.849055,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-motorcycles--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_781864929189894",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.966083,
+      "lon": 105.842403,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_24546029951681233",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.956691,
+      "lon": 105.842913,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1013271474000182",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 20.959481,
+      "lon": 105.849275,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-motorcycles--g2",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_2416581692044516",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 20.959516,
+      "lon": 105.84957,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-motorcycles--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_817119963437712",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.9564,
+      "lon": 105.84273,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_617200947292623",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 20.958153,
+      "lon": 105.842419,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_9088539981182829",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.052102,
+      "lon": 105.877701,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1563937421018103",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.051637,
+      "lon": 105.877932,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1014723822915795",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.051186,
+      "lon": 105.878205,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1607039441220356",
+      "sign_type": 7,
+      "value": 0,
+      "lat": 21.002882,
+      "lon": 105.873002,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--uneven-road--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1052291743755302",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 20.999631,
+      "lon": 105.86694,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-mopeds-or-bicycles--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_289652813848520",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 20.998329,
+      "lon": 105.867632,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-motorcycles--g2",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1139976498172323",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 20.998795,
+      "lon": 105.867342,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-motorcycles--g2",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_3627988484169667",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 20.998119,
+      "lon": 105.867251,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-motorcycles--g2",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1738720277073558",
+      "sign_type": 6,
+      "value": 0,
+      "lat": 20.999707,
+      "lon": 105.866688,
+      "heading_deg": 65535,
+      "mapillary_value": "regulatory--no-mopeds-or-bicycles--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_780877560422285",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.0997,
+      "lon": 105.887539,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_8139242476103742",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.099911,
+      "lon": 105.886585,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_732038872155919",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.065389,
+      "lon": 105.896836,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_950067153775462",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.037203,
+      "lon": 105.899159,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-with-barriers--g1",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_1783517658754028",
+      "sign_type": 5,
+      "value": 0,
+      "lat": 21.021931,
+      "lon": 105.894089,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--railroad-crossing-without-barriers--g3",
+      "source": "mapillary"
+    },
+    {
+      "id": "mly_292967130278003",
+      "sign_type": 7,
+      "value": 0,
+      "lat": 20.98367,
+      "lon": 105.892952,
+      "heading_deg": 65535,
+      "mapillary_value": "warning--uneven-road--g1",
+      "source": "mapillary"
     }
   ]
 }

@@ -634,8 +634,8 @@ void test_band_render_and_png(const std::string& out_dir) {
     lm.flags = LANE_FLAG_DIVIDER;
     lm.dist_m = 0u;
     lm.lanes[0] = LANE_DIR_STRAIGHT | LANE_FORBID_MOTO;
-    lm.lanes[1] = LANE_DIR_STRAIGHT | LANE_FORBID_MOTO;
-    lm.lanes[2] = LANE_DIR_STRAIGHT | LANE_RECOMMENDED;
+    lm.lanes[1] = LANE_DIR_STRAIGHT | LANE_FORBID_MOTO | LANE_BUS_BRT;
+    lm.lanes[2] = LANE_DIR_STRAIGHT | LANE_RECOMMENDED | LANE_MOTO_ONLY;
     lm.lanes[3] = LANE_DIR_STRAIGHT | LANE_DIR_RIGHT | LANE_RECOMMENDED;
     eng.set_lane_info(lm);
     CHECK(eng.state().has_lane_info && eng.state().lane_info.count == 4u);
@@ -702,8 +702,8 @@ void test_band_render_and_png(const std::string& out_dir) {
     lm.flags = LANE_FLAG_DIVIDER;
     lm.dist_m = 0u;
     lm.lanes[0] = LANE_DIR_STRAIGHT | LANE_FORBID_MOTO;
-    lm.lanes[1] = LANE_DIR_STRAIGHT | LANE_FORBID_MOTO;
-    lm.lanes[2] = LANE_DIR_STRAIGHT | LANE_RECOMMENDED;
+    lm.lanes[1] = LANE_DIR_STRAIGHT | LANE_FORBID_MOTO | LANE_BUS_BRT;
+    lm.lanes[2] = LANE_DIR_STRAIGHT | LANE_RECOMMENDED | LANE_MOTO_ONLY;
     lm.lanes[3] = LANE_DIR_STRAIGHT | LANE_DIR_RIGHT | LANE_RECOMMENDED;
     eng.set_lane_info(lm);
     eng.set_traffic_sign(ts);
@@ -724,9 +724,11 @@ void test_band_render_and_png(const std::string& out_dir) {
 }
 
 void test_audit_regressions() {
-    // 1. Safe fixed-math bounds (INT32_MIN / UINT64_MAX)
+    // 1. Safe fixed-math bounds (INT32_MIN / isqrt edge cases)
     CHECK(abs_i32(INT32_MIN) == INT32_MAX);
-    CHECK(isqrt64(UINT64_MAX) == 4294967295ULL);
+    CHECK(isqrt32(0u) == 0u && isqrt32(1u) == 1u && isqrt32(2u) == 1u && isqrt32(3u) == 1u && isqrt32(4u) == 2u);
+    CHECK(isqrt32(15u) == 3u && isqrt32(16u) == 4u && isqrt32(129600u) == 360u && isqrt32(UINT32_MAX) == 65535u);
+    CHECK(isqrt64(0ull) == 0u && isqrt64(16ull) == 4u && isqrt64(UINT64_MAX) == 4294967295ULL);
 
     // 2. HELLO validation rejects bad proto_ver or zero cos_lat0_q15
     HelloMsg hm{};
@@ -824,8 +826,53 @@ void test_audit_regressions() {
     CHECK(p_lost.gps_lost && p_lost.x_q4 == p_ok.x_q4 && p_lost.y_q4 == p_ok.y_q4);
 
     uint16_t band[240 * 32];
+    uint16_t band_swap[240 * 32];
     for (int y = 0; y < 320; y += 32) {
         eng.render_band(y, 32, band, false);
+        eng.render_band(y, 32, band_swap, true);
+        for (int i = 0; i < 240 * 32; ++i) CHECK(swap_rgb565(band[i]) == band_swap[i]);
+    }
+
+    // 8. LANE_MOTO_ONLY round-trip & street label clears bottom-left speed-limit circle (240x320)
+    LaneInfoMsg lm_rt{};
+    lm_rt.count = 2u;
+    lm_rt.flags = LANE_FLAG_DIVIDER;
+    lm_rt.lanes[0] = LANE_DIR_STRAIGHT | LANE_FORBID_MOTO;
+    lm_rt.lanes[1] = LANE_DIR_STRAIGHT | LANE_MOTO_ONLY | LANE_RECOMMENDED;
+    uint8_t lbuf[16];
+    const size_t lblen = encode_lane_info(lm_rt, lbuf, sizeof(lbuf));
+    LaneInfoMsg lm_dec{};
+    CHECK(decode_lane_info(lbuf, lblen, lm_dec) && (lm_dec.lanes[1] & LANE_MOTO_ONLY) != 0u);
+
+    // Place a tile with a label sitting right inside the speed-limit circle box (30, map_y1 - 30)
+    MotoNavEngine eng_lbl;
+    eng_lbl.init(HW_PC_SIM, 240, 320, CAP_NONE, 1u);
+    auto& st_lbl = eng_lbl.mutable_state();
+    st_lbl.hello.cos_lat0_q15 = 32768u;
+    st_lbl.has_hello = true;
+    const int32_t lx0 = 500 * 512 + 256;
+    const int32_t ly0 = 500 * 512 + 256;
+    std::vector<uint8_t> tlbl(128);
+    ByteWriter twl(tlbl.data(), tlbl.size());
+    twl.write_i32(500); twl.write_i32(500); twl.write_u8(1u); twl.write_u8(1u);
+    twl.write_u8(pack_tile_poly_hdr(TilePolyHdr{2u, false, false, false, false}));
+    twl.write_u8(2u); twl.write_u16(0u); twl.write_u16(256u); twl.write_u8(0x80u); twl.write_i16(512); twl.write_i16(256);
+    const char* test_street = "Đường Phạm Văn Đồng";
+    twl.write_u16(256u - 110u); // shifts left into speed-limit zone
+    twl.write_u16(256u - 10u);
+    twl.write_u8(static_cast<uint8_t>(std::strlen(test_street)));
+    twl.write_bytes(reinterpret_cast<const uint8_t*>(test_street), std::strlen(test_street));
+    CHECK(st_lbl.ingest_tile(tlbl.data(), twl.pos()));
+    st_lbl.pose = PoseMsg{100u, lx0, ly0 + 50, 0u, 0u, 1000u, 0, 5u, FLAG_GPS_OK};
+    st_lbl.has_pose = true;
+    st_lbl.pose_rx_ms = 100u;
+    st_lbl.traffic_sign.speed_limit_kmh = 100u;
+    st_lbl.has_traffic_sign = true;
+    st_lbl.sign_rx_ms = 100u;
+    eng_lbl.tick_and_prepare(100u);
+    if (eng_lbl.scene().label_count > 0u) {
+        const DrawLabel& dl = eng_lbl.scene().labels[0];
+        CHECK(dl.x_px - dl.half_w > 54); // must clear speed-limit sign box!
     }
 }
 

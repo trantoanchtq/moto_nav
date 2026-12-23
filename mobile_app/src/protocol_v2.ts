@@ -39,6 +39,7 @@ export const LANE_DIR_UTURN = 0x08;
 export const LANE_FORBID_MOTO = 0x10;
 export const LANE_RECOMMENDED = 0x20;
 export const LANE_BUS_BRT = 0x40;
+export const LANE_MOTO_ONLY = 0x80;
 
 export const LANE_FLAG_DIVIDER = 0x01;
 export const LANE_FLAG_TIME_COND = 0x02;

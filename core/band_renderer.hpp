@@ -128,6 +128,7 @@ inline const ThemeColors& get_theme(uint8_t theme_id) noexcept {
 // Screen layout in map mode: turn card on top (only while guiding), trip bar at the bottom, map between
 static constexpr int kTurnCardH = 80;
 static constexpr int kTripBarH = 44;
+static constexpr int kLaneBarH = 52;
 
 // The 466 px AMOLED is round: keep the HUD out of the corners it cannot show
 constexpr int round_pad_x(int w) noexcept { return (w >= 400) ? 88 : 0; }

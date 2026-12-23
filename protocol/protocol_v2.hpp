@@ -147,6 +147,7 @@ enum LaneEntryBits : uint8_t {
     LANE_FORBID_MOTO  = 0x10u,
     LANE_RECOMMENDED  = 0x20u,
     LANE_BUS_BRT      = 0x40u,
+    LANE_MOTO_ONLY    = 0x80u,
 };
 
 enum LaneInfoFlags : uint8_t {

@@ -367,14 +367,18 @@ public:
             }
             if (buf_.size() < need) break;
             const size_t px_cnt = static_cast<size_t>(bw) * bh;
-            uint16_t* dst = fb + y0 * w;
+            staging_.resize(static_cast<size_t>(w) * h, 0u);
+            uint16_t* dst = staging_.data() + static_cast<size_t>(y0) * w;
             const uint8_t* src = buf_.data() + 8;
             for (size_t i = 0; i < px_cnt; ++i) {
                 // ESP32 renders bands byte-swapped (big-endian RGB565 for SPI DMA) -> swap back to host order
                 dst[i] = static_cast<uint16_t>((static_cast<uint16_t>(src[i * 2]) << 8) | src[i * 2 + 1]);
             }
             buf_.erase(buf_.begin(), buf_.begin() + need);
-            updated = true;
+            if (y0 + bh >= h) {
+                std::memcpy(fb, staging_.data(), static_cast<size_t>(w) * h * sizeof(uint16_t));
+                updated = true;
+            }
         }
         return updated;
     }
@@ -391,6 +395,7 @@ public:
 private:
     HANDLE h_ = INVALID_HANDLE_VALUE;
     std::vector<uint8_t> buf_;
+    std::vector<uint16_t> staging_;
 };
 
 #ifndef MOTONAV_USE_SDL2

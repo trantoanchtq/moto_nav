@@ -71,14 +71,17 @@ void draw_capsule_band(uint16_t* band_px, int w, int y0, int h,
 
     // Quick bounding box rejection against band [y0, y0+h) and width [0, w)
     const int32_t aa_pad_q4 = radius_q4 + 16; // +1 px AA margin
-    const int32_t min_y_px = ((x0_q4 == x1_q4 && y0_q4 == y1_q4) ? y0_q4 : ((y0_q4 < y1_q4) ? y0_q4 : y1_q4)) - aa_pad_q4;
-    const int32_t max_y_px = ((y0_q4 > y1_q4) ? y0_q4 : y1_q4) + aa_pad_q4;
-    const int py_start = (min_y_px >> 4);
-    const int py_end = (max_y_px + 15) >> 4;
+    const int32_t seg_y_min = (y0_q4 < y1_q4) ? y0_q4 : y1_q4;
+    const int32_t seg_y_max = (y0_q4 > y1_q4) ? y0_q4 : y1_q4;
+    const int32_t seg_x_min = (x0_q4 < x1_q4) ? x0_q4 : x1_q4;
+    const int32_t seg_x_max = (x0_q4 > x1_q4) ? x0_q4 : x1_q4;
+
+    const int py_start = (seg_y_min - aa_pad_q4) >> 4;
+    const int py_end = (seg_y_max + aa_pad_q4 + 15) >> 4;
     if (py_end < y0 || py_start >= y0 + h) return;
 
-    const int32_t min_x_px = (((x0_q4 < x1_q4) ? x0_q4 : x1_q4) - aa_pad_q4) >> 4;
-    const int32_t max_x_px = (((x0_q4 > x1_q4) ? x0_q4 : x1_q4) + aa_pad_q4 + 15) >> 4;
+    const int min_x_px = (seg_x_min - aa_pad_q4) >> 4;
+    const int max_x_px = (seg_x_max + aa_pad_q4 + 15) >> 4;
     if (max_x_px < 0 || min_x_px >= w) return;
 
     const int sy0 = (py_start < y0) ? y0 : py_start;
@@ -90,104 +93,188 @@ void draw_capsule_band(uint16_t* band_px, int w, int y0, int h,
     const int32_t vy = y1_q4 - y0_q4;
     const int64_t len2 = static_cast<int64_t>(vx) * vx + static_cast<int64_t>(vy) * vy;
 
-    const int64_t r_inner_q4 = (radius_q4 > 8) ? (radius_q4 - 8) : 0;
-    const int64_t r_outer_q4 = radius_q4 + 8;
-    const int64_t r_in2 = r_inner_q4 * r_inner_q4;
-    const int64_t r_out2 = r_outer_q4 * r_outer_q4;
+    const int32_t r_inner_q4 = (radius_q4 > 8) ? (radius_q4 - 8) : 0;
+    const int32_t r_outer_q4 = radius_q4 + 8;
+    const int32_t r_in2_32 = r_inner_q4 * r_inner_q4;
+    const int32_t r_out2_32 = r_outer_q4 * r_outer_q4;
+    const uint32_t r_span2 = static_cast<uint32_t>((r_out2_32 > r_in2_32) ? (r_out2_32 - r_in2_32) : 1);
 
     const uint16_t solid_px = store_px(color_native, swap_bytes);
 
-    // Analytic horizontal span per scanline:
-    // For any y, point on segment has x_seg(t) = x0 + t*vx; dist to segment <= r_outer.
-    // Exact horizontal span on scanline y is intersection of segment +/- horizontal extent.
-    // Using exact projection in x when dy != 0 gives tight span [x_l, x_r] -> O(width) instead of O(bbox^2).
-    const int32_t adx = abs_i32(vx);
+    if (len2 == 0) {
+        // Fast circular disc path: pure 32-bit math + division-free isqrt32
+        for (int py = sy0; py <= sy1; ++py) {
+            const int32_t dy0 = ((py << 4) + 8) - y0_q4;
+            const int32_t dy2 = dy0 * dy0;
+            if (dy2 >= r_out2_32) continue;
+            const int32_t dx_lim = static_cast<int32_t>(isqrt32(static_cast<uint32_t>(r_out2_32 - dy2)));
+            const int x_lo = (x0_q4 - dx_lim) >> 4;
+            const int x_hi = ((x0_q4 + dx_lim) >> 4) + 1;
+            const int lx = (x_lo > sx_clamp0) ? x_lo : sx_clamp0;
+            const int rx = (x_hi < sx_clamp1) ? x_hi : sx_clamp1;
+            if (lx > rx) continue;
+            uint16_t* row = band_px + (py - y0) * w;
+            int32_t dx0 = ((lx << 4) + 8) - x0_q4;
+            for (int px = lx; px <= rx; ++px, dx0 += 16) {
+                const int32_t d2 = dx0 * dx0 + dy2;
+                if (d2 <= r_in2_32) {
+                    row[px] = solid_px;
+                } else if (d2 < r_out2_32) {
+                    const uint32_t a = (static_cast<uint32_t>(r_out2_32 - d2) * 15u) / r_span2;
+                    if (a > 0u) {
+                        const uint16_t bg = swap_bytes ? swap_rgb565(row[px]) : row[px];
+                        row[px] = store_px(blend565(bg, color_native, static_cast<uint8_t>(a > 15u ? 15u : a)), swap_bytes);
+                    }
+                }
+            }
+        }
+        return;
+    }
+
     const int32_t ady = abs_i32(vy);
-    const int32_t horiz_pad_px = ((radius_q4 + 24) >> 4) + 1;
+    const int32_t horiz_pad_px = ((radius_q4 + 40) >> 4) + 1;
+
+    // Fast pure 32-bit inner loop for on-screen/nearby segments (native RV32IMC regs, 0 64-bit ops per pixel)
+    if (seg_x_min >= -8192 && seg_x_max <= 12288 && seg_y_min >= -8192 && seg_y_max <= 12288 && len2 <= 0x3FFFFFFFLL) {
+        const int32_t len2_32 = static_cast<int32_t>(len2);
+        const int32_t len_q4 = static_cast<int32_t>(isqrt32(static_cast<uint32_t>(len2_32)));
+        const int32_t cross_in = r_inner_q4 * len_q4;
+        const int32_t cross_out = r_outer_q4 * len_q4;
+        const uint32_t cross_span = static_cast<uint32_t>((cross_out > cross_in) ? (cross_out - cross_in) : 1);
+        const int32_t slope_x_q12 = (ady >= 8) ? ((vx * 4096) / vy) : 0;
+        const int32_t step_dot = vx << 4;
+        const int32_t step_cross = vy << 4;
+
+        for (int py = sy0; py <= sy1; ++py) {
+            const int32_t py_q4 = (py << 4) + 8;
+            int span_x0 = sx_clamp0;
+            int span_x1 = sx_clamp1;
+
+            if (ady >= 8) {
+                int32_t y_lo = py_q4 - r_outer_q4;
+                int32_t y_hi = py_q4 + r_outer_q4;
+                if (y_lo < seg_y_min) y_lo = seg_y_min;
+                if (y_lo > seg_y_max) y_lo = seg_y_max;
+                if (y_hi < seg_y_min) y_hi = seg_y_min;
+                if (y_hi > seg_y_max) y_hi = seg_y_max;
+                const int32_t x_a = x0_q4 + (((y_lo - y0_q4) * slope_x_q12) >> 12);
+                const int32_t x_b = x0_q4 + (((y_hi - y0_q4) * slope_x_q12) >> 12);
+                const int lx = (((x_a < x_b) ? x_a : x_b) >> 4) - horiz_pad_px;
+                const int rx = (((x_a > x_b) ? x_a : x_b) >> 4) + horiz_pad_px;
+                if (lx > span_x0) span_x0 = lx;
+                if (rx < span_x1) span_x1 = rx;
+            } else if (py_q4 < seg_y_min - r_outer_q4 || py_q4 > seg_y_max + r_outer_q4) {
+                continue;
+            }
+
+            if (span_x0 > span_x1) continue;
+
+            uint16_t* row = band_px + (py - y0) * w;
+            const int32_t dy0 = py_q4 - y0_q4;
+            const int32_t dy1 = py_q4 - y1_q4;
+            int32_t dx0 = ((span_x0 << 4) + 8) - x0_q4;
+            int32_t dot = dx0 * vx + dy0 * vy;
+            int32_t cross = dx0 * vy - dy0 * vx;
+
+            for (int px = span_x0; px <= span_x1; ++px, dx0 += 16, dot += step_dot, cross += step_cross) {
+                if (dot > 0 && dot < len2_32) {
+                    const int32_t ac = (cross < 0) ? -cross : cross;
+                    if (ac <= cross_in) {
+                        row[px] = solid_px;
+                    } else if (ac < cross_out) {
+                        const uint32_t a = (static_cast<uint32_t>(cross_out - ac) * 15u) / cross_span;
+                        if (a > 0u) {
+                            const uint16_t bg = swap_bytes ? swap_rgb565(row[px]) : row[px];
+                            row[px] = store_px(blend565(bg, color_native, static_cast<uint8_t>(a > 15u ? 15u : a)), swap_bytes);
+                        }
+                    }
+                } else {
+                    const int32_t ex = (dot <= 0) ? dx0 : (((px << 4) + 8) - x1_q4);
+                    const int32_t ey = (dot <= 0) ? dy0 : dy1;
+                    if (abs_i32(ex) >= r_outer_q4 || abs_i32(ey) >= r_outer_q4) continue;
+                    const int32_t d2 = ex * ex + ey * ey;
+                    if (d2 <= r_in2_32) {
+                        row[px] = solid_px;
+                    } else if (d2 < r_out2_32) {
+                        const uint32_t a = (static_cast<uint32_t>(r_out2_32 - d2) * 15u) / r_span2;
+                        if (a > 0u) {
+                            const uint16_t bg = swap_bytes ? swap_rgb565(row[px]) : row[px];
+                            row[px] = store_px(blend565(bg, color_native, static_cast<uint8_t>(a > 15u ? 15u : a)), swap_bytes);
+                        }
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    // Fallback 64-bit segment path for very long clipped off-screen segments
+    const int64_t inv_cap_q20 = (15LL << 20) / r_span2;
+    const int64_t len_q4 = static_cast<int64_t>(isqrt64(static_cast<uint64_t>(len2)));
+    const int64_t cross_in = static_cast<int64_t>(r_inner_q4) * len_q4;
+    const int64_t cross_out = static_cast<int64_t>(r_outer_q4) * len_q4;
+    const int64_t cross_span = (cross_out > cross_in) ? (cross_out - cross_in) : 1;
+    const int64_t inv_aa_q28 = (15LL << 28) / cross_span;
+    const int64_t slope_x_q16 = (ady >= 8) ? ((static_cast<int64_t>(vx) << 16) / vy) : 0;
+    const int64_t step_dot = static_cast<int64_t>(vx) << 4;
+    const int64_t step_cross = static_cast<int64_t>(vy) << 4;
 
     for (int py = sy0; py <= sy1; ++py) {
         const int32_t py_q4 = (py << 4) + 8;
         int span_x0 = sx_clamp0;
         int span_x1 = sx_clamp1;
 
-        if (len2 > 0 && ady > 0) {
-            // Compute segment x-range overlapping [py_q4 - r_outer, py_q4 + r_outer]
-            const int32_t y_lo = py_q4 - static_cast<int32_t>(r_outer_q4);
-            const int32_t y_hi = py_q4 + static_cast<int32_t>(r_outer_q4);
-            // Map y_lo..y_hi onto t in [0..1024]
-            int64_t t0_q10 = (static_cast<int64_t>(y_lo - y0_q4) * 1024) / vy;
-            int64_t t1_q10 = (static_cast<int64_t>(y_hi - y0_q4) * 1024) / vy;
-            if (t0_q10 > t1_q10) {
-                const int64_t tmp = t0_q10;
-                t0_q10 = t1_q10;
-                t1_q10 = tmp;
-            }
-            if (t0_q10 < 0) t0_q10 = 0;
-            if (t1_q10 > 1024) t1_q10 = 1024;
-            if (t0_q10 > 1024 || t1_q10 < 0) {
-                // Still might touch endpoint cap? Already handled by clamping t to [0,1024]
-            }
-            const int32_t x_a = x0_q4 + static_cast<int32_t>((t0_q10 * vx) >> 10);
-            const int32_t x_b = x0_q4 + static_cast<int32_t>((t1_q10 * vx) >> 10);
-            const int32_t lo_x = ((x_a < x_b) ? x_a : x_b) >> 4;
-            const int32_t hi_x = (((x_a > x_b) ? x_a : x_b) >> 4);
-            const int lx = lo_x - horiz_pad_px;
-            const int rx = hi_x + horiz_pad_px;
+        if (ady >= 8) {
+            int32_t y_lo = py_q4 - r_outer_q4;
+            int32_t y_hi = py_q4 + r_outer_q4;
+            if (y_lo < seg_y_min) y_lo = seg_y_min;
+            if (y_lo > seg_y_max) y_lo = seg_y_max;
+            if (y_hi < seg_y_min) y_hi = seg_y_min;
+            if (y_hi > seg_y_max) y_hi = seg_y_max;
+            const int32_t x_a = x0_q4 + static_cast<int32_t>((static_cast<int64_t>(y_lo - y0_q4) * slope_x_q16) >> 16);
+            const int32_t x_b = x0_q4 + static_cast<int32_t>((static_cast<int64_t>(y_hi - y0_q4) * slope_x_q16) >> 16);
+            const int lx = (((x_a < x_b) ? x_a : x_b) >> 4) - horiz_pad_px;
+            const int rx = (((x_a > x_b) ? x_a : x_b) >> 4) + horiz_pad_px;
             if (lx > span_x0) span_x0 = lx;
             if (rx < span_x1) span_x1 = rx;
-        } else if (len2 > 0 && adx > 0) {
-            // Near-horizontal segment
-            if (py_q4 < ((y0_q4 < y1_q4 ? y0_q4 : y1_q4) - r_outer_q4) ||
-                py_q4 > ((y0_q4 > y1_q4 ? y0_q4 : y1_q4) + r_outer_q4)) {
-                continue;
-            }
+        } else if (py_q4 < seg_y_min - r_outer_q4 || py_q4 > seg_y_max + r_outer_q4) {
+            continue;
         }
 
         if (span_x0 > span_x1) continue;
 
         uint16_t* row = band_px + (py - y0) * w;
         const int32_t dy0 = py_q4 - y0_q4;
-        const int64_t dot_y = static_cast<int64_t>(dy0) * vy;
+        const int32_t dy1 = py_q4 - y1_q4;
+        int32_t dx0 = ((span_x0 << 4) + 8) - x0_q4;
+        int64_t dot = static_cast<int64_t>(dx0) * vx + static_cast<int64_t>(dy0) * vy;
+        int64_t cross = static_cast<int64_t>(dx0) * vy - static_cast<int64_t>(dy0) * vx;
 
-        for (int px = span_x0; px <= span_x1; ++px) {
-            const int32_t px_q4 = (px << 4) + 8;
-            const int32_t dx0 = px_q4 - x0_q4;
-            int64_t dist2 = 0;
-
-            if (len2 == 0) {
-                dist2 = static_cast<int64_t>(dx0) * dx0 + static_cast<int64_t>(dy0) * dy0;
-            } else {
-                const int64_t dot = static_cast<int64_t>(dx0) * vx + dot_y;
-                if (dot <= 0) {
-                    dist2 = static_cast<int64_t>(dx0) * dx0 + static_cast<int64_t>(dy0) * dy0;
-                } else if (dot >= len2) {
-                    const int32_t dx1 = px_q4 - x1_q4;
-                    const int32_t dy1 = py_q4 - y1_q4;
-                    dist2 = static_cast<int64_t>(dx1) * dx1 + static_cast<int64_t>(dy1) * dy1;
-                } else {
-                    // Perpendicular distance squared = |p0 x v|^2 / |v|^2
-                    const int64_t cross = static_cast<int64_t>(dx0) * vy - static_cast<int64_t>(dy0) * vx;
-                    const int64_t abs_cross = (cross < 0) ? -cross : cross;
-                    // Use sqrt-free check when cross fits, else scale down
-                    if (abs_cross < 3000000000LL) {
-                        dist2 = (abs_cross * abs_cross) / len2;
-                    } else {
-                        const int64_t cs = abs_cross >> 8;
-                        const int64_t l2s = (len2 >> 16) ? (len2 >> 16) : 1;
-                        dist2 = (cs * cs) / l2s;
+        for (int px = span_x0; px <= span_x1; ++px, dx0 += 16, dot += step_dot, cross += step_cross) {
+            if (dot > 0 && dot < len2) {
+                const int64_t ac = (cross < 0) ? -cross : cross;
+                if (ac <= cross_in) {
+                    row[px] = solid_px;
+                } else if (ac < cross_out) {
+                    const int32_t a = clamp_i32(static_cast<int32_t>(((cross_out - ac) * inv_aa_q28) >> 28), 0, 15);
+                    if (a > 0) {
+                        const uint16_t bg = swap_bytes ? swap_rgb565(row[px]) : row[px];
+                        row[px] = store_px(blend565(bg, color_native, static_cast<uint8_t>(a)), swap_bytes);
                     }
                 }
-            }
-
-            if (dist2 <= r_in2) {
-                row[px] = solid_px;
-            } else if (dist2 < r_out2) {
-                const uint32_t d_q4 = isqrt64(static_cast<uint64_t>(dist2));
-                const int32_t rem = static_cast<int32_t>(r_outer_q4) - static_cast<int32_t>(d_q4);
-                const int32_t a = clamp_i32((rem * 15) / 16, 0, 15);
-                if (a > 0) {
-                    const uint16_t bg = swap_bytes ? swap_rgb565(row[px]) : row[px];
-                    row[px] = store_px(blend565(bg, color_native, static_cast<uint8_t>(a)), swap_bytes);
+            } else {
+                const int32_t ex = (dot <= 0) ? dx0 : (((px << 4) + 8) - x1_q4);
+                const int32_t ey = (dot <= 0) ? dy0 : dy1;
+                if (abs_i32(ex) >= r_outer_q4 || abs_i32(ey) >= r_outer_q4) continue;
+                const int32_t d2 = ex * ex + ey * ey;
+                if (d2 <= r_in2_32) {
+                    row[px] = solid_px;
+                } else if (d2 < r_out2_32) {
+                    const int32_t a = clamp_i32(static_cast<int32_t>((static_cast<int64_t>(r_out2_32 - d2) * inv_cap_q20) >> 20), 0, 15);
+                    if (a > 0) {
+                        const uint16_t bg = swap_bytes ? swap_rgb565(row[px]) : row[px];
+                        row[px] = store_px(blend565(bg, color_native, static_cast<uint8_t>(a)), swap_bytes);
+                    }
                 }
             }
         }
@@ -216,7 +303,7 @@ void draw_triangle_band(uint16_t* band_px, int w, int y0, int h,
         a[i] = -dy * sign;
         b[i] = dx * sign;
         c[i] = -(a[i] * vx[i] + b[i] * vy[i]);
-        half[i] = static_cast<int32_t>(isqrt64(static_cast<uint64_t>(dx * dx + dy * dy))) * 8;
+        half[i] = static_cast<int32_t>(isqrt32(static_cast<uint32_t>(dx * dx + dy * dy))) * 8;
         if (half[i] == 0) return;
         if (vx[i] < min_x) min_x = vx[i];
         if (vx[i] > max_x) max_x = vx[i];
@@ -463,14 +550,40 @@ void BandRenderer::prepare_frame(const MapState& state, const DisplayPose& pose,
             text_buf[llen] = '\0';
 
             if (!turn_close && scene.label_count < kMaxDrawLabels && llen > 0u) {
+                const int pad = round_pad_x(screen_w);
+                const int eff_map_y0 = scene.map_y0 + ((scene.has_lane_info && scene.lane_info.count > 0u) ? kLaneBarH : 0);
                 int16_t sx_q4 = 0, sy_q4 = 0;
                 project_point(base_x + lx, base_y + ly, sx_q4, sy_q4);
                 int px = sx_q4 >> 4;
                 const int py = sy_q4 >> 4;
-                if (px < 0 || px >= screen_w || py < scene.map_y0 + 18 || py >= scene.map_y1 - 8) continue;
+                if (px < pad || px >= screen_w - pad || py < eff_map_y0 + 18 || py >= scene.map_y1 - 8) continue;
                 const int half_w = measure_text_px(kFontVn16, text_buf, llen) / 2;
-                if (half_w * 2 + 8 > screen_w) continue;
-                px = clamp_i32(px, half_w + 4, screen_w - half_w - 4); // never cut a street name at the edge
+                if (half_w * 2 + 8 > screen_w - 2 * pad) continue;
+                px = clamp_i32(px, pad + half_w + 4, screen_w - pad - half_w - 4); // never cut a street name at the edge
+
+                // Keep clear of speed-limit disc at (pad + 30, map_y1 - 30)
+                if (scene.has_traffic_sign && scene.traffic_sign.speed_limit_kmh > 0u &&
+                    py + 5 >= scene.map_y1 - 54 && px - half_w - 2 <= pad + 56) {
+                    const int shifted = pad + 58 + half_w;
+                    if (shifted + half_w + 4 <= screen_w - pad) {
+                        px = shifted;
+                    } else {
+                        continue;
+                    }
+                }
+                // Keep clear of top-left alert badges
+                if (scene.has_traffic_sign && scene.traffic_sign.alert_count > 0u) {
+                    bool any_alert = false;
+                    uint16_t tmp_d = 0u;
+                    for (uint8_t ai = 0u; ai < scene.traffic_sign.alert_count && ai < 3u; ++ai) {
+                        if (eval_traffic_alert_dist(scene.traffic_sign.alerts[ai], pose.s_cur_dm, tmp_d)) {
+                            any_alert = true;
+                            break;
+                        }
+                    }
+                    if (any_alert && py - 16 <= eff_map_y0 + 86 && px - half_w <= pad + 136) continue;
+                }
+
                 // One label per street, and none on top of another label or the vehicle
                 bool clash = abs_i32(px - scene.veh_draw_x) < half_w + 16 && abs_i32(py - 6 - scene.veh_draw_y) < 24;
                 for (uint8_t k = 0u; k < scene.label_count && !clash; ++k) {
@@ -548,7 +661,8 @@ void BandRenderer::render_band(const FrameScene& scene, int y0, int h,
     }
 
     if (scene.screen_mode == 1u && scene.pose.valid) {
-        const int map_y0 = (y0 < scene.map_y0) ? scene.map_y0 : y0;
+        const int eff_map_y0 = scene.map_y0 + ((scene.has_lane_info && scene.lane_info.count > 0u) ? kLaneBarH : 0);
+        const int map_y0 = (y0 < eff_map_y0) ? eff_map_y0 : y0;
         const int map_y1 = (y0 + h > scene.map_y1) ? scene.map_y1 : (y0 + h);
 
         if (map_y0 < map_y1) {
@@ -556,6 +670,7 @@ void BandRenderer::render_band(const FrameScene& scene, int y0, int h,
             const int sub_y0 = map_y0;
             const int sub_h = map_y1 - map_y0;
             uint16_t* map_px = px + (sub_y0 - y0) * scene.width;
+            bool has_bridge = false;
 
             auto draw_poly_list = [&](bool only_route, bool casing_pass, bool bridge_filter, bool match_bridge) {
                 for (uint16_t i = 0u; i < scene.poly_count; ++i) {
@@ -564,6 +679,7 @@ void BandRenderer::render_band(const FrameScene& scene, int y0, int h,
                     const bool is_route = (p.kind == static_cast<uint8_t>(PolyKind::ROUTE_MAIN));
                     if (is_route != only_route) continue;
                     const bool is_bridge = (p.flags & 0x01u) != 0u;
+                    if (!only_route && is_bridge) has_bridge = true;
                     if (bridge_filter && (is_bridge != match_bridge)) continue;
 
                     const int32_t core_r = road_half_width_q4(p.kind, view_w_m);
@@ -585,9 +701,11 @@ void BandRenderer::render_band(const FrameScene& scene, int y0, int h,
             // Layer 1: ground roads casing -> fill
             draw_poly_list(false, true, true, false);
             draw_poly_list(false, false, true, false);
-            // Layer 2: bridges casing -> fill
-            draw_poly_list(false, true, true, true);
-            draw_poly_list(false, false, true, true);
+            // Layer 2: bridges casing -> fill (only when a bridge is actually in this band)
+            if (has_bridge) {
+                draw_poly_list(false, true, true, true);
+                draw_poly_list(false, false, true, true);
+            }
             // Layer 3: main route thick casing -> bright core (P0 anti-double-line)
             draw_poly_list(true, true, false, false);
             draw_poly_list(true, false, false, false);

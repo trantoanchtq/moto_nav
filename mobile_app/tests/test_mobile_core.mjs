@@ -16,6 +16,7 @@ import {
   LANE_FLAG_DIVIDER,
   LANE_FLAG_UPCOMING,
   LANE_FORBID_MOTO,
+  LANE_MOTO_ONLY,
   LANE_RECOMMENDED,
   MAN_ARRIVE,
   MAN_LEFT,
@@ -80,6 +81,7 @@ import {
   LaneDatabase,
   TrafficSignTracker,
   UserPinStore,
+  validateLivePack,
 } from '../src/signs_lanes.ts';
 import { MotoNavSession } from '../src/transport.ts';
 import { MnavNodeReader } from '../src/mnav_reader_node.ts';
@@ -352,6 +354,13 @@ function testOfflineDataAndTransport() {
   const [hx, hy] = latLonToUnits(21.0550, 105.7823); // Real Pham Van Dong NB centerline
   const hanoiLanes = laneDb.match(hx, hy, 8);
   check(hanoiLanes !== null && hanoiLanes.lanes.length === 4 && (hanoiLanes.lanes[0] & LANE_FORBID_MOTO) !== 0, 'Hanoi lane match failed');
+  check((hanoiLanes.lanes[2] & LANE_MOTO_ONLY) !== 0, 'Hanoi PVD lane 3 must carry LANE_MOTO_ONLY');
+  const pvdSb = laneDb.match(hx, hy, 188);
+  check(pvdSb !== null && pvdSb.lanes.length === 4, 'Hanoi PVD southbound lane match failed');
+  check(laneDb.segments.length >= 400, `Expected enriched Hanoi lanes >= 400, got ${laneDb.segments.length}`);
+  const extraSigns = JSON.parse(fs.readFileSync(path.join(MOTO_NAV_DIR, 'data', 'vn_extra_signs.json'), 'utf-8'));
+  const hnAiAlerts = (extraSigns.alerts || []).filter((a) => a.source === 'osm_overpass_intersection');
+  check(hnAiAlerts.length >= 35, `Expected >= 35 OSM-verified Hanoi AI camera intersections, got ${hnAiAlerts.length}`);
 
   // Signs binary + extra JSON
   const tracker = new TrafficSignTracker();
@@ -893,6 +902,40 @@ function testRideFixes() {
   check(destInfo(parseGoogleMapsUrl('https://www.google.com/maps/@21.0285,105.8542,16z')).warn === true, 'Viewport needs a warning');
   check(destInfo(parseGoogleMapsUrl('https://www.google.com/maps/place/Ho+Tay/')).usable === false, 'Address-only is not routable');
   check(routeProblem(new Error('Goong HTTP 403')).fix === 'api-key' && !routeProblem(new Error('NO_GPS')).fix, 'routeProblem');
+
+  // LANE_MOTO_ONLY parity + clear() + validateLivePack
+  check(LANE_MOTO_ONLY === 0x80, 'LANE_MOTO_ONLY must be 0x80');
+  const livePack = validateLivePack({
+    schema_version: 1,
+    updated_at: '2026-12-23T08:00:00Z',
+    lanes: {
+      segments: [{
+        id: 't_moto_only', start_lat: 21.05, start_lon: 105.782, end_lat: 21.052, end_lon: 105.782,
+        heading_deg: 0, heading_tol_deg: 40, radius_m: 25, warn_ahead_m: 100, has_divider: true,
+        lanes: [{ dirs: ['straight'], moto: false }, { dirs: ['straight'], moto: true, moto_only: true, recommended: true }],
+      }],
+    },
+    signs: { speed_zones: [], alerts: [{ lat: 21.051, lon: 105.782, sign_type: SIGN_CAM_RED_LIGHT, value: 0, heading_deg: 65535 }] },
+  });
+  check(livePack.laneCount === 1 && livePack.alertCount === 1, 'validateLivePack counts');
+  let badPackFailed = false;
+  try { validateLivePack({ lanes: {}, signs: { alerts: [] } }); } catch { badPackFailed = true; }
+  check(badPackFailed, 'validateLivePack must reject missing lanes.segments');
+
+  const hotDb = new LaneDatabase();
+  hotDb.loadJson(livePack.lanes);
+  const [mx, my] = latLonToUnits(21.051, 105.782);
+  const matched = hotDb.match(mx, my, 0);
+  check(matched !== null && (matched.lanes[1] & LANE_MOTO_ONLY) !== 0, 'LANE_MOTO_ONLY match');
+  hotDb.clear();
+  check(hotDb.segments.length === 0 && hotDb.match(mx, my, 0) === null, 'LaneDatabase.clear');
+
+  const hotSigns = new TrafficSignTracker();
+  hotSigns.loadExtraJson(livePack.signs);
+  check(hotSigns.alerts.length === 1, 'hotSigns loaded');
+  hotSigns.clear();
+  check(hotSigns.alerts.length === 0 && hotSigns.speedZones.length === 0, 'TrafficSignTracker.clear');
+
   console.log('[PASS] Ride fixes: long routes, stale retries, ending a ride, link text, pin undo, status words');
 }
 

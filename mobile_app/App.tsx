@@ -64,7 +64,14 @@ import {
   type ParsedGoogleMapsLink,
   type RoutingProvider,
 } from './src/route_adapter.ts';
-import { LaneDatabase, TrafficSignTracker, UserPinStore, type UserSignPin } from './src/signs_lanes.ts';
+import {
+  LaneDatabase,
+  TrafficSignTracker,
+  UserPinStore,
+  validateLivePack,
+  type UserSignPin,
+  type ValidatedLivePack,
+} from './src/signs_lanes.ts';
 import { MotoNavSession, type TransportLink } from './src/transport.ts';
 import { Button, Card, FONTS, Field, Icon, IconButton, Notice, RIDE, Segmented, Txt, s as ui, useColors } from './src/ui';
 
@@ -81,10 +88,12 @@ interface Prefs {
   theme: 0 | 1;
   zoomMode: number;
   northUp: 0 | 1;
+  dataSyncUrl: string;
   pins: UserSignPin[];
 }
 
 const PREFS_KEY = 'motonav.prefs';
+const LIVE_PACK_KEY = 'motonav.live_pack';
 const DEFAULT_PREFS: Prefs = {
   linkKind: 'tcp',
   tcpHost: '192.168.100.51',
@@ -95,8 +104,23 @@ const DEFAULT_PREFS: Prefs = {
   theme: 0,
   zoomMode: 0,
   northUp: 0,
+  dataSyncUrl: '',
   pins: [],
 };
+
+function loadLivePack(): ValidatedLivePack | null {
+  try {
+    const raw = Settings.get(LIVE_PACK_KEY);
+    if (!raw || typeof raw !== 'string') return null;
+    return validateLivePack(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+function saveLivePack(rawJson: string | null): void {
+  Settings.set({ [LIVE_PACK_KEY]: rawJson ?? '' });
+}
 
 // ponytail: API keys sit in NSUserDefaults (app sandbox, unencrypted in phone backups).
 // Move them to expo-secure-store if the app is ever shared beyond its owner.
@@ -158,6 +182,10 @@ export default function App() {
   const [demoRunning, setDemoRunning] = useState(false);
 
   const [mapSummary, setMapSummary] = useState('Chưa nạp');
+  const [dataSummary, setDataSummary] = useState('Chưa nạp');
+  const [hasLivePack, setHasLivePack] = useState(false);
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [syncMsg, setSyncMsg] = useState('');
   const [tilesSent, setTilesSent] = useState(0);
   const [maxGapMs, setMaxGapMs] = useState(0);
   const [device, setDevice] = useState('');
@@ -173,6 +201,7 @@ export default function App() {
   const routeDestRef = useRef<[number, number] | null>(null);
   const routeReqRef = useRef(0);
   const linkReqRef = useRef(0);
+  const mnsgBytesRef = useRef<Uint8Array | null>(null);
   const routeIdRef = useRef(1);
   const routeWindowRef = useRef<[number, number] | null>(null);
   const clearOwedRef = useRef(false);
@@ -507,30 +536,82 @@ export default function App() {
     }
   };
 
+  const reloadLocalData = (packOverride?: ValidatedLivePack | null) => {
+    const activePack = packOverride === undefined ? loadLivePack() : packOverride;
+    laneDb.clear();
+    signTracker.clear();
+    if (activePack) {
+      laneDb.loadJson(activePack.lanes);
+      signTracker.loadExtraJson(activePack.signs);
+    } else {
+      laneDb.loadJson(hanoiLanesJson);
+      signTracker.loadExtraJson(vnExtraSignsJson);
+    }
+    signTracker.loadExtraJson(JSON.parse(pinStore.exportExtraSignsJson()));
+    if (mnsgBytesRef.current) {
+      try {
+        signTracker.loadMnsg(mnsgBytesRef.current);
+      } catch {
+        setLastEvent('Dữ liệu biển báo Hà Nội bị lỗi, chỉ dùng biển tự ghim');
+      }
+    }
+    setHasLivePack(Boolean(activePack));
+    setDataSummary(
+      `${laneDb.segments.length} đoạn làn, ${signTracker.alerts.length} cảnh báo${activePack ? ' (Wi-Fi)' : ''}`,
+    );
+  };
+
+  const syncLiveData = async () => {
+    const url = prefsRef.current.dataSyncUrl.trim();
+    if (!/^https?:\/\/\S+$/i.test(url)) {
+      setSyncMsg('Nhập URL bắt đầu bằng http:// hoặc https://');
+      return;
+    }
+    setSyncBusy(true);
+    setSyncMsg('');
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 10000);
+    try {
+      const resp = await fetch(url, { signal: ctrl.signal });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const text = await resp.text();
+      const validated = validateLivePack(JSON.parse(text));
+      saveLivePack(text);
+      reloadLocalData(validated);
+      setSyncMsg(`Đã nạp ${validated.laneCount} đoạn làn, ${validated.alertCount} cảnh báo`);
+    } catch (err: any) {
+      setSyncMsg(`Lỗi tải dữ liệu: ${err?.name === 'AbortError' ? 'hết thời gian chờ' : String(err?.message || err)}`);
+    } finally {
+      clearTimeout(timer);
+      setSyncBusy(false);
+    }
+  };
+
+  const resetLiveData = () => {
+    saveLivePack(null);
+    reloadLocalData(null);
+    setSyncMsg('Đã quay về dữ liệu gốc trong app');
+  };
+
   // Load bundled Hanoi offline map + signs + lane corridors once on startup
   useEffect(() => {
-    laneDb.loadJson(hanoiLanesJson);
-    signTracker.loadExtraJson(vnExtraSignsJson);
     pinStore.restoreSignPins(prefsRef.current.pins);
-    signTracker.loadExtraJson(JSON.parse(pinStore.exportExtraSignsJson()));
     if (native?.openBundledMap) {
       const info = native.openBundledMap();
       if (info.ok) {
         datasetVerRef.current = info.datasetVer || 20261217;
         if (info.signsB64) {
-          try {
-            signTracker.loadMnsg(base64ToBytes(info.signsB64));
-          } catch {
-            setLastEvent('Dữ liệu biển báo Hà Nội bị lỗi, chỉ dùng biển tự ghim');
-          }
+          mnsgBytesRef.current = base64ToBytes(info.signsB64);
         }
         setMapSummary(`Hà Nội, ${info.tileCount} ô`);
       } else {
         setMapSummary('Không có trong app');
       }
     }
+    reloadLocalData();
     const pollId = setInterval(() => sessionRef.current?.poll(Date.now()), 250);
     return () => clearInterval(pollId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [native, laneDb, signTracker, pinStore]);
 
   // Release the UI tree in background (<40 MB jetsam budget). "inactive" is only a
@@ -1025,6 +1106,29 @@ export default function App() {
                 }}
               />
               {route && !demoRunning ? <Txt kind="small">Hãy kết thúc dẫn đường trước khi chạy thử.</Txt> : null}
+            </View>
+
+            <View style={st.section}>
+              <Txt kind="heading">Dữ liệu Hà Nội (làn & camera)</Txt>
+              <Txt kind="small">Đang dùng: {dataSummary}</Txt>
+              <Field
+                label="URL gói cập nhật (hanoi_live_pack.json)"
+                value={prefs.dataSyncUrl}
+                onChangeText={(dataSyncUrl) => setPrefs({ dataSyncUrl })}
+                placeholder="http://192.168.100.51:8090/hanoi_live_pack.json"
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+              <Button
+                icon="sync"
+                label="Cập nhật dữ liệu không cần build lại"
+                busy={syncBusy}
+                onPress={() => void syncLiveData()}
+              />
+              {hasLivePack ? (
+                <Button icon="restore" label="Quay về dữ liệu gốc trong app" onPress={resetLiveData} />
+              ) : null}
+              {syncMsg ? <Txt kind="small">{syncMsg}</Txt> : null}
             </View>
 
             <View style={st.section}>

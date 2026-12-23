@@ -28,25 +28,45 @@ inline int32_t abs_i32(int32_t v) noexcept {
 }
 
 inline uint32_t isqrt32(uint32_t n) noexcept {
-    if (n == 0u) return 0u;
-    uint32_t x = n;
-    uint32_t y = (x >> 1) + (x & 1u);
-    while (y < x) {
-        x = y;
-        y = (x + n / x) >> 1;
+    if (n <= 1u) return n;
+#if defined(__GNUC__) || defined(__clang__)
+    uint32_t bit = 1u << ((31u - static_cast<uint32_t>(__builtin_clz(n))) & ~1u);
+#else
+    uint32_t bit = 1u << 30;
+    while (bit > n) bit >>= 2;
+#endif
+    uint32_t res = 0u;
+    while (bit != 0u) {
+        if (n >= res + bit) {
+            n -= res + bit;
+            res = (res >> 1) + bit;
+        } else {
+            res >>= 1;
+        }
+        bit >>= 2;
     }
-    return x;
+    return res;
 }
 
 inline uint32_t isqrt64(uint64_t n) noexcept {
-    if (n == 0ull) return 0u;
-    uint64_t x = n;
-    uint64_t y = (x >> 1) + (x & 1ull);
-    while (y < x) {
-        x = y;
-        y = (x + n / x) >> 1;
+    if (n <= 0xFFFFFFFFull) return isqrt32(static_cast<uint32_t>(n));
+#if defined(__GNUC__) || defined(__clang__)
+    uint64_t bit = 1ull << ((63u - static_cast<uint32_t>(__builtin_clzll(n))) & ~1u);
+#else
+    uint64_t bit = 1ull << 62;
+    while (bit > n) bit >>= 2;
+#endif
+    uint64_t res = 0ull;
+    while (bit != 0ull) {
+        if (n >= res + bit) {
+            n -= res + bit;
+            res = (res >> 1) + bit;
+        } else {
+            res >>= 1;
+        }
+        bit >>= 2;
     }
-    return static_cast<uint32_t>(x);
+    return static_cast<uint32_t>(res);
 }
 
 // sin(cdeg) in Q15 (-32767..+32767), cdeg in 0..35999 (wrapping safely)

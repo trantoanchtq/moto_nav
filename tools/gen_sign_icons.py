@@ -106,6 +106,93 @@ def make_icons() -> list[dict]:
     return icons
 
 
+LANE_MASKS = [
+    ("kLaneIconCar", 18, 12, [
+        "....##########....",
+        "...############...",
+        "..###........###..",
+        "..##..........##..",
+        "##################",
+        ".################.",
+        ".###..######..###.",
+        ".################.",
+        ".################.",
+        "..####......####..",
+        "..####......####..",
+        "...##........##...",
+    ]),
+    ("kLaneIconBus", 16, 13, [
+        "..############..",
+        ".##############.",
+        ".##..........##.",
+        ".##..........##.",
+        ".##..........##.",
+        ".##..........##.",
+        ".##############.",
+        ".##..######..##.",
+        ".##############.",
+        ".##############.",
+        ".####......####.",
+        ".####......####.",
+        "..##........##..",
+    ]),
+    ("kLaneIconMoto", 18, 13, [
+        "......###.........",
+        "......###.........",
+        ".....#####........",
+        ".....####...###...",
+        "....#####..##.....",
+        "...#########......",
+        "..###########.....",
+        "..###.#######.##..",
+        ".##.##..##..##.##.",
+        "##...##....##...##",
+        "##...##....##...##",
+        ".##.##......##.##.",
+        "..###........###..",
+    ]),
+    ("kLaneIconCarSm", 14, 10, [
+        "...########...",
+        "..##########..",
+        ".##........##.",
+        "##############",
+        ".############.",
+        ".##..####..##.",
+        ".############.",
+        ".###......###.",
+        ".###......###.",
+        "..#........#..",
+    ]),
+    ("kLaneIconMotoSm", 14, 10, [
+        "....###.......",
+        "....###.##....",
+        "...######.....",
+        "..#######.....",
+        ".##########...",
+        ".##.#####.##..",
+        "##..##..##.##.",
+        "##..##..##..##",
+        "##..##..##..##",
+        ".####....####.",
+    ]),
+]
+
+
+def pack_1bpp_mask(rows: list[str], w: int, h: int) -> tuple[int, list[int]]:
+    assert len(rows) == h and all(len(r) == w for r in rows)
+    stride = (w + 7) // 8
+    out = []
+    for row in rows:
+        for b_idx in range(stride):
+            byte = 0
+            for bit in range(8):
+                x = b_idx * 8 + bit
+                if x < w and row[x] == "#":
+                    byte |= (1 << (7 - bit))
+            out.append(byte)
+    return stride, out
+
+
 def rgb565(r: int, g: int, b: int) -> int:
     return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)
 
@@ -159,11 +246,48 @@ def main():
         "    }",
         "}",
         "",
+        "struct MaskIcon {",
+        "    uint8_t w;",
+        "    uint8_t h;",
+        "    uint8_t stride;",
+        "    const uint8_t* px;",
+        "};",
+        "",
+    ])
+    mask_bytes = 0
+    for name, mw, mh, rows in LANE_MASKS:
+        stride, raw = pack_1bpp_mask(rows, mw, mh)
+        mask_bytes += len(raw)
+        hbytes = ", ".join(f"0x{b:02X}u" for b in raw)
+        lines.append(f"inline constexpr uint8_t {name}Data[] = {{{hbytes}}};")
+        lines.append(f"inline constexpr MaskIcon {name}{{{mw}u, {mh}u, {stride}u, {name}Data}};")
+    lines.extend([
+        "",
+        "inline void draw_mask_icon_band(uint16_t* band_px, int w, int y0, int h,",
+        "                                 int x, int y, const MaskIcon& ic,",
+        "                                 uint16_t color_native, bool swap_bytes) noexcept {",
+        "    if (!band_px || !ic.px || y + ic.h <= y0 || y >= y0 + h || x + ic.w <= 0 || x >= w) return;",
+        "    const uint16_t px_col = swap_bytes ? static_cast<uint16_t>((color_native >> 8) | (color_native << 8)) : color_native;",
+        "    const int sy0 = (y < y0) ? (y0 - y) : 0;",
+        "    const int sy1 = (y + ic.h > y0 + h) ? (y0 + h - y) : ic.h;",
+        "    const int sx0 = (x < 0) ? -x : 0;",
+        "    const int sx1 = (x + ic.w > w) ? (w - x) : ic.w;",
+        "    for (int yy = sy0; yy < sy1; ++yy) {",
+        "        uint16_t* row = band_px + (y + yy - y0) * w;",
+        "        const uint8_t* src = ic.px + yy * ic.stride;",
+        "        for (int xx = sx0; xx < sx1; ++xx) {",
+        "            if ((src[xx >> 3] & (0x80u >> (xx & 7))) != 0u) {",
+        "                row[x + xx] = px_col;",
+        "            }",
+        "        }",
+        "    }",
+        "}",
+        "",
         "} // namespace motonav",
         "",
     ])
     out_path.write_text("\n".join(lines), encoding="utf-8")
-    print(f"Wrote {out_path} ({len(icons) * (6 + 144)} bytes Flash payload)")
+    print(f"Wrote {out_path} ({len(icons) * (6 + 144) + mask_bytes} bytes Flash payload)")
 
 
 if __name__ == "__main__":

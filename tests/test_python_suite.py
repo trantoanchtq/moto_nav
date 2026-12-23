@@ -19,8 +19,11 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import bench_routing
 import build_tiles
+import enrich_hanoi_data
+import import_mapillary_signs
 import phone_sim
 import protocol_v2
+import scan_dashcam_ai
 
 
 def _pb_varint(v: int) -> bytes:
@@ -212,8 +215,14 @@ def test_hanoi_lanes_matcher():
     assert (lanes[1] & protocol_v2.LANE_FORBID_MOTO) != 0
     assert (lanes[2] & protocol_v2.LANE_FORBID_MOTO) == 0
     assert (flags & protocol_v2.LANE_FLAG_DIVIDER) != 0
-    # Opposite direction must NOT match
-    assert db.match(px, py, 188.0) is None
+    # Opposite direction now matches real OSM southbound Phạm Văn Đồng carriageway
+    m_sb = db.match(px, py, 188.0)
+    assert m_sb is not None and len(m_sb[0]) == 4
+    assert (m_sb[0][0] & protocol_v2.LANE_FORBID_MOTO) != 0
+    assert (m_sb[0][2] & protocol_v2.LANE_MOTO_ONLY) != 0
+    # Perpendicular heading must NOT match
+    assert db.match(px, py, 98.0) is None
+    assert len(db.segments) >= 400
 
 
 def test_speed_camera_tracker():
@@ -284,6 +293,74 @@ def test_audit_regressions():
     assert up is not None and (up[1] & protocol_v2.LANE_FLAG_UPCOMING) != 0 and 50 <= up[2] <= 70
 
 
+def test_enrichment_suite():
+    # 1. LANE_MOTO_ONLY parity across Python protocol_v2 & phone_sim.LaneDatabase
+    assert protocol_v2.LANE_MOTO_ONLY == 0x80
+    with tempfile.TemporaryDirectory() as td:
+        lp = Path(td) / "lanes.json"
+        lp.write_text(json.dumps({
+            "segments": [{
+                "id": "moto_only_test",
+                "start_lat": 21.0500, "start_lon": 105.7820,
+                "end_lat": 21.0520, "end_lon": 105.7820,
+                "heading_deg": 0, "heading_tol_deg": 40,
+                "radius_m": 25, "warn_ahead_m": 100,
+                "has_divider": True,
+                "lanes": [
+                    {"dirs": ["straight"], "moto": False},
+                    {"dirs": ["straight"], "moto": True, "moto_only": True, "recommended": True},
+                ],
+            }]
+        }), encoding="utf-8")
+        ldb = phone_sim.LaneDatabase(lp)
+        qx, qy = protocol_v2.latlon_to_units(21.0510, 105.7820)
+        matched = ldb.match(qx, qy, 0.0)
+        assert matched is not None
+        assert (matched[0][0] & protocol_v2.LANE_FORBID_MOTO) != 0
+        assert (matched[0][1] & protocol_v2.LANE_MOTO_ONLY) != 0
+
+    # 2. build_tiles explicit OSM lane extraction (never guesses from plain lanes=4)
+    pts_ll = [(21.0500, 105.7820), (21.0510, 105.7820)]
+    assert build_tiles.extract_osm_lanes_from_way({"highway": "primary", "lanes": "4"}, pts_ll, 1) == []
+    segs = build_tiles.extract_osm_lanes_from_way({
+        "highway": "primary", "oneway": "yes", "name": "Test Blvd",
+        "motorcycle:lanes": "no|designated|yes",
+        "turn:lanes": "through|through|through;right",
+    }, pts_ll, 2)
+    assert len(segs) == 1 and len(segs[0]["lanes"]) == 3
+    assert segs[0]["lanes"][0]["moto"] is False
+    assert segs[0]["lanes"][1]["moto_only"] is True
+    assert segs[0]["lanes"][2]["dirs"] == ["straight", "right"]
+
+    # 3. merge_extra_into_signs_bin preserves existing zones & deduplicates nearby alerts + u16 overflow guard
+    with tempfile.TemporaryDirectory() as td:
+        tdp = Path(td)
+        base_bin = tdp / "base.bin"
+        extra_json = tdp / "extra.json"
+        zones, alerts = build_tiles.generate_demo_signs()
+        build_tiles.write_signs_bin(base_bin, zones, alerts, dataset_ver=20261217)
+        extra_json.write_text(json.dumps({
+            "speed_zones": [],
+            "alerts": [
+                {"sign_type": 1, "value": 0, "lat": 21.0285, "lon": 105.8542, "heading_deg": 65535},
+                {"sign_type": 1, "value": 0, "lat": 21.02855, "lon": 105.85422, "heading_deg": 65535},
+            ],
+        }), encoding="utf-8")
+        st = build_tiles.merge_extra_into_signs_bin(base_bin, extra_json, base_bin, dedup_m=25.0, dataset_ver=20261223)
+        assert st["base_zones"] == len(zones) and st["total_zones"] == len(zones)
+        assert st["added_alerts"] == 1 and st["total_alerts"] == len(alerts) + 1
+        try:
+            build_tiles.write_signs_bin(tdp / "overflow.bin", [{"ax": 0, "ay": 0, "bx": 1, "by": 1, "limit": 50, "flags": 0}] * 65536, [])
+            raise AssertionError("Expected u16 overflow ValueError")
+        except ValueError:
+            pass
+
+    # 4. Run pure stdlib self-tests of the three new tools
+    enrich_hanoi_data.self_test()
+    import_mapillary_signs.self_test()
+    scan_dashcam_ai.self_test()
+
+
 if __name__ == "__main__":
     test_golden_packets()
     test_pbf_and_mnav_roundtrip()
@@ -292,4 +369,5 @@ if __name__ == "__main__":
     test_hanoi_lanes_matcher()
     test_speed_camera_tracker()
     test_audit_regressions()
+    test_enrichment_suite()
     print("MotoNav Python Test Suite: ALL PASSED")
