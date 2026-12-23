@@ -11,6 +11,7 @@ void MotoNavEngine::init(uint8_t hw_kind, uint16_t w, uint16_t h, uint16_t caps,
     screen_h_ = h;
     caps_ = caps;
     current_ms_ = 0u;
+    last_rx_ms_ = 0u;
     tx_seq_ = 0u;
     tx_head_ = 0u;
     tx_tail_ = 0u;
@@ -26,6 +27,7 @@ void MotoNavEngine::init(uint8_t hw_kind, uint16_t w, uint16_t h, uint16_t caps,
 void MotoNavEngine::reset_link() noexcept {
     tx_head_ = 0u;
     tx_tail_ = 0u;
+    last_rx_ms_ = 0u;
     rx_ring_.reset();
     parser_.reset();
     state_.has_maneuver = false;
@@ -244,6 +246,8 @@ void MotoNavEngine::process_rx(uint32_t now_ms) noexcept {
     for (;;) {
         const size_t n = rx_ring_.pop(chunk, sizeof(chunk));
         if (n == 0u) break;
+        if (now_ms - last_rx_ms_ > 300u) parser_.reset();
+        last_rx_ms_ = now_ms;
         parser_.feed(chunk, n, &MotoNavEngine::on_message_thunk, this);
     }
 }

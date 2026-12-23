@@ -876,6 +876,39 @@ void test_audit_regressions() {
     }
 }
 
+void test_rx_recovers_after_lost_write() {
+    MotoNavEngine eng;
+    eng.init(1u, 240u, 320u, 0u, 1u);
+    // A 600-byte message arrives in 182-byte writes and the second write is lost
+    std::vector<uint8_t> body(600, 0xAAu), frames(1024);
+    frames.resize(encode_frames(static_cast<uint8_t>(MsgType::TILE), 1u, body.data(), body.size(), frames.data(), frames.size()));
+    for (size_t o = 0u; o < frames.size(); o += 182u) {
+        if (o != 182u) eng.ingest_rx_bytes(frames.data() + o, std::min<size_t>(182u, frames.size() - o));
+    }
+    eng.process_rx(1000u);
+    CHECK(!eng.state().has_pose);
+
+    // The next message, after a quiet gap, must be understood at once
+    PoseMsg pose{};
+    pose.x = 123;
+    uint8_t pose_body[32], pose_frame[64];
+    const size_t bl = encode_pose(pose, pose_body, sizeof(pose_body));
+    const size_t fl = encode_frames(static_cast<uint8_t>(MsgType::POSE), 2u, pose_body, bl, pose_frame, sizeof(pose_frame));
+    eng.ingest_rx_bytes(pose_frame, fl);
+    eng.process_rx(1400u);
+    CHECK(eng.state().has_pose && eng.state().pose.x == 123);
+
+    // A message split over two loops 100 ms apart is still one message
+    pose.x = 456;
+    const size_t bl2 = encode_pose(pose, pose_body, sizeof(pose_body));
+    const size_t fl2 = encode_frames(static_cast<uint8_t>(MsgType::POSE), 3u, pose_body, bl2, pose_frame, sizeof(pose_frame));
+    eng.ingest_rx_bytes(pose_frame, 10u);
+    eng.process_rx(2000u);
+    eng.ingest_rx_bytes(pose_frame + 10u, fl2 - 10u);
+    eng.process_rx(2100u);
+    CHECK(eng.state().pose.x == 456);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -885,6 +918,7 @@ int main(int argc, char** argv) {
     test_byte_io_and_crc();
     test_fixed_math_and_coords();
     test_golden_packets(golden);
+    test_rx_recovers_after_lost_write();
     test_lru_tile_eviction();
     test_vietnamese_fonts();
     test_dead_reckoning_and_can();

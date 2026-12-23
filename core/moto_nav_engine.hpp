@@ -69,6 +69,7 @@ private:
     uint16_t screen_h_ = kDefaultH;
     uint16_t caps_ = CAP_NONE;
     uint32_t current_ms_ = 0u;
+    uint32_t last_rx_ms_ = 0u;
     uint8_t tx_seq_ = 0u;
 
     SpscByteRing<kRxRingBytes> rx_ring_{};
