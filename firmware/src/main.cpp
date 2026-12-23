@@ -35,6 +35,7 @@ static std::atomic<bool> g_ble_evt_subscribed{false};
 static std::atomic<bool> g_ble_evt_disconnected{false};
 static std::atomic<uint16_t> g_ble_peer_mtu{23u};
 static bool g_usb_mirror_active = false;
+static bool g_invert_color = LCD_INVERT_COLOR;
 static bool g_ble_slow_adv_applied = false;
 static uint32_t g_adv_start_ms = 0u;
 static uint32_t g_frame_idx = 0u;
@@ -42,6 +43,9 @@ static uint32_t g_last_stat_ms = 0u;
 static int64_t g_last_render_us = 0;
 static int64_t g_boot_bench_us = 0;
 static uint8_t g_last_brightness = 255u;
+static uint32_t g_dma_timeouts = 0u;
+static uint32_t g_draw_errs = 0u;
+static uint32_t g_last_lcd_refresh_ms = 0u;
 
 struct DebouncedButton {
     int pin;
@@ -142,29 +146,40 @@ static bool IRAM_ATTR on_color_trans_done(esp_lcd_panel_io_handle_t,
 
 class MotoServerCallbacks : public NimBLEServerCallbacks {
     void onConnect(NimBLEServer* srv, ble_gap_conn_desc* desc) override {
-        srv->updateConnParams(desc->conn_handle, 12, 24, 0, 400);
-        g_ble_peer_mtu.store(srv->getPeerMTU(desc->conn_handle));
+        const uint16_t mtu = srv->getPeerMTU(desc->conn_handle);
+        g_ble_peer_mtu.store(mtu);
         g_ble_connected.store(true);
         g_ble_evt_connected.store(true);
+        Serial.printf("[BLE] connect handle=%u mtu=%u\n",
+                      static_cast<unsigned>(desc->conn_handle),
+                      static_cast<unsigned>(mtu));
     }
     void onDisconnect(NimBLEServer*) override {
         g_ble_connected.store(false);
         g_ble_evt_disconnected.store(true);
+        Serial.println("[BLE] disconnect");
     }
     void onMTUChange(uint16_t MTU, ble_gap_conn_desc*) override {
         g_ble_peer_mtu.store(MTU);
+        Serial.printf("[BLE] mtu=%u\n", static_cast<unsigned>(MTU));
     }
 };
 
 class MotoTxCallbacks : public NimBLECharacteristicCallbacks {
     void onSubscribe(NimBLECharacteristic*, ble_gap_conn_desc* desc, uint16_t subValue) override {
+        uint16_t mtu = g_ble_peer_mtu.load();
         if (subValue > 0u) {
             NimBLEServer* srv = NimBLEDevice::getServer();
             if (srv && desc) {
-                g_ble_peer_mtu.store(srv->getPeerMTU(desc->conn_handle));
+                mtu = srv->getPeerMTU(desc->conn_handle);
+                g_ble_peer_mtu.store(mtu);
+                srv->updateConnParams(desc->conn_handle, 12, 24, 0, 400);
             }
             g_ble_evt_subscribed.store(true);
         }
+        Serial.printf("[BLE] subscribe sub=%u mtu=%u\n",
+                      static_cast<unsigned>(subValue),
+                      static_cast<unsigned>(mtu));
     }
 };
 
@@ -177,6 +192,41 @@ class MotoRxCallbacks : public NimBLECharacteristicCallbacks {
         }
     }
 };
+
+static void send_st7789_panel_regs(bool full_delay) {
+    if (!g_panel_io) return;
+    static const uint8_t porctrl[] = {0x0C, 0x0C, 0x00, 0x33, 0x33};
+    static const uint8_t gctrl[] = {0x35};
+    static const uint8_t vcoms[] = {0x19};
+    static const uint8_t lcmctrl[] = {0x2C};
+    static const uint8_t vdvvrhen[] = {0x01};
+    static const uint8_t vrhs[] = {0x12};
+    static const uint8_t vdvs[] = {0x20};
+    static const uint8_t frctrl2[] = {0x0F};
+    static const uint8_t pwctrl1[] = {0xA4, 0xA1};
+    static const uint8_t pvgam[] = {0xD0, 0x04, 0x0D, 0x11, 0x13, 0x2B, 0x3F, 0x54, 0x4C, 0x18, 0x0D, 0x0B, 0x1F, 0x23};
+    static const uint8_t nvgam[] = {0xD0, 0x04, 0x0C, 0x11, 0x13, 0x2C, 0x3F, 0x44, 0x51, 0x2F, 0x1F, 0x1F, 0x20, 0x23};
+    static const uint8_t colmod[] = {0x55};
+    static const uint8_t madctl[] = {0x00};
+    esp_lcd_panel_io_tx_param(g_panel_io, 0xB2, porctrl, sizeof(porctrl));
+    esp_lcd_panel_io_tx_param(g_panel_io, 0xB7, gctrl, sizeof(gctrl));
+    esp_lcd_panel_io_tx_param(g_panel_io, 0xBB, vcoms, sizeof(vcoms));
+    esp_lcd_panel_io_tx_param(g_panel_io, 0xC0, lcmctrl, sizeof(lcmctrl));
+    esp_lcd_panel_io_tx_param(g_panel_io, 0xC2, vdvvrhen, sizeof(vdvvrhen));
+    esp_lcd_panel_io_tx_param(g_panel_io, 0xC3, vrhs, sizeof(vrhs));
+    esp_lcd_panel_io_tx_param(g_panel_io, 0xC4, vdvs, sizeof(vdvs));
+    esp_lcd_panel_io_tx_param(g_panel_io, 0xC6, frctrl2, sizeof(frctrl2));
+    esp_lcd_panel_io_tx_param(g_panel_io, 0xD0, pwctrl1, sizeof(pwctrl1));
+    esp_lcd_panel_io_tx_param(g_panel_io, 0xE0, pvgam, sizeof(pvgam));
+    esp_lcd_panel_io_tx_param(g_panel_io, 0xE1, nvgam, sizeof(nvgam));
+    esp_lcd_panel_io_tx_param(g_panel_io, 0x3A, colmod, sizeof(colmod));
+    esp_lcd_panel_io_tx_param(g_panel_io, 0x36, madctl, sizeof(madctl));
+    esp_lcd_panel_io_tx_param(g_panel_io, g_invert_color ? 0x21 : 0x20, nullptr, 0);
+    esp_lcd_panel_io_tx_param(g_panel_io, 0x11, nullptr, 0);
+    if (full_delay) vTaskDelay(pdMS_TO_TICKS(120));
+    esp_lcd_panel_io_tx_param(g_panel_io, 0x29, nullptr, 0);
+    if (full_delay) vTaskDelay(pdMS_TO_TICKS(20));
+}
 
 static void init_display_driver() {
     g_dma_done_sem = xSemaphoreCreateBinary();
@@ -203,8 +253,8 @@ static void init_display_driver() {
     buscfg.max_transfer_sz = static_cast<int>(band_bytes + 64u);
 
     esp_err_t err = spi_bus_initialize(SPI2_HOST, &buscfg, SPI_DMA_CH_AUTO);
+    Serial.printf("[LCD] spi_bus_initialize err=%d sck=%d mosi=%d\n", err, PIN_LCD_SCK, PIN_LCD_MOSI);
     if (err != ESP_OK) {
-        Serial.printf("[LCD] spi_bus_initialize skipped/err=%d (OK in no-panel bench)\n", err);
         return;
     }
 
@@ -220,6 +270,8 @@ static void init_display_driver() {
     io_cfg.user_ctx = g_dma_done_sem;
 
     err = esp_lcd_new_panel_io_spi(reinterpret_cast<esp_lcd_spi_bus_handle_t>(SPI2_HOST), &io_cfg, &g_panel_io);
+    Serial.printf("[LCD] new_panel_io_spi err=%d hz=%u cs=%d dc=%d rst=%d\n",
+                  err, static_cast<unsigned>(LCD_SPI_HZ), PIN_LCD_CS, PIN_LCD_DC, PIN_LCD_RST);
     if (err != ESP_OK) return;
 
     esp_lcd_panel_dev_config_t panel_cfg = {};
@@ -232,11 +284,16 @@ static void init_display_driver() {
 #endif
 
     err = esp_lcd_new_panel_st7789(g_panel_io, &panel_cfg, &g_panel);
+    Serial.printf("[LCD] new_panel_st7789 err=%d panel=%p\n", err, g_panel);
     if (err == ESP_OK && g_panel) {
-        esp_lcd_panel_reset(g_panel);
-        esp_lcd_panel_init(g_panel);
-        esp_lcd_panel_invert_color(g_panel, LCD_INVERT_COLOR);
-        esp_lcd_panel_disp_on_off(g_panel, true);
+        esp_err_t e_rst = esp_lcd_panel_reset(g_panel);
+        vTaskDelay(pdMS_TO_TICKS(150));
+        esp_err_t e_init = esp_lcd_panel_init(g_panel);
+        vTaskDelay(pdMS_TO_TICKS(120));
+        send_st7789_panel_regs(true);
+        esp_err_t e_inv = esp_lcd_panel_invert_color(g_panel, g_invert_color);
+        esp_err_t e_on = esp_lcd_panel_disp_on_off(g_panel, true);
+        Serial.printf("[LCD] rst=%d init=%d inv=%d(%d) on=%d\n", e_rst, e_init, e_inv, g_invert_color ? 1 : 0, e_on);
     } else {
         g_panel = nullptr;
     }
@@ -251,7 +308,7 @@ static void init_ble() {
 
     NimBLEDevice::init(dev_name);
     NimBLEDevice::setMTU(247);
-    NimBLEDevice::setPower(ESP_PWR_LVL_P9);
+    NimBLEDevice::setPower(ESP_PWR_LVL_P3);
 
     NimBLEServer* srv = NimBLEDevice::createServer();
     srv->setCallbacks(new MotoServerCallbacks());
@@ -319,12 +376,17 @@ static void print_stat_line() {
     for (size_t i = 0u; i < kTileSlots; ++i) {
         if (g_engine.state().tiles[i].valid) ++tiles_used;
     }
-    Serial.printf("[STAT] ble=%d mtu=%u rx_ok=%u rx_err=%u drop=%u tiles=%u/9 boot_us=%lld render_us=%lld free_int=%u min_free=%u largest=%u\n",
+    const unsigned sub_cnt = g_tx_char ? static_cast<unsigned>(g_tx_char->getSubscribedCount()) : 0u;
+    Serial.printf("[STAT] lcd=%d ble=%d sub=%u mtu=%u rx_ok=%u rx_err=%u drop=%u dma_to=%u draw_err=%u tiles=%u/9 boot_us=%lld render_us=%lld free_int=%u min_free=%u largest=%u\n",
+                  g_panel ? 1 : 0,
                   g_ble_connected.load() ? 1 : 0,
+                  sub_cnt,
                   static_cast<unsigned>(g_ble_peer_mtu.load()),
                   static_cast<unsigned>(g_engine.rx_msgs_ok()),
                   static_cast<unsigned>(g_engine.rx_msgs_err()),
                   static_cast<unsigned>(g_engine.rx_dropped_bytes()),
+                  static_cast<unsigned>(g_dma_timeouts),
+                  static_cast<unsigned>(g_draw_errs),
                   static_cast<unsigned>(tiles_used),
                   static_cast<long long>(g_boot_bench_us),
                   static_cast<long long>(g_last_render_us),
@@ -398,6 +460,19 @@ void loop() {
         else if (ch == '0') g_usb_mirror_active = false;
         else if (ch == 'M' || ch == 'm') g_usb_mirror_active = !g_usb_mirror_active;
         else if (ch == 'B' || ch == 'b') print_stat_line();
+        else if ((ch == 'I' || ch == 'i') && g_panel) {
+            g_invert_color = !g_invert_color;
+            esp_lcd_panel_invert_color(g_panel, g_invert_color);
+            Serial.printf("[LCD] invert=%d\n", g_invert_color ? 1 : 0);
+        } else if ((ch == 'R' || ch == 'r') && g_panel) {
+            esp_lcd_panel_reset(g_panel);
+            vTaskDelay(pdMS_TO_TICKS(150));
+            esp_lcd_panel_init(g_panel);
+            vTaskDelay(pdMS_TO_TICKS(120));
+            send_st7789_panel_regs(true);
+            esp_lcd_panel_disp_on_off(g_panel, true);
+            Serial.println("[LCD] reinit done");
+        }
     }
 
     // 1. Drain SPSC RX ring into MapState & push queued STATUS/ACK notifications when subscribed
@@ -443,8 +518,11 @@ void loop() {
         if (g_panel && g_dma_done_sem) {
             if (xSemaphoreTake(g_dma_done_sem, pdMS_TO_TICKS(250)) == pdTRUE) {
                 if (esp_lcd_panel_draw_bitmap(g_panel, 0, y, MOTO_SCREEN_W, y + bh, px) != ESP_OK) {
+                    ++g_draw_errs;
                     xSemaphoreGive(g_dma_done_sem);
                 }
+            } else {
+                ++g_dma_timeouts;
             }
         }
 
@@ -465,7 +543,13 @@ void loop() {
     g_last_render_us = cpu_render_us;
     if (g_panel && g_dma_done_sem) {
         if (xSemaphoreTake(g_dma_done_sem, pdMS_TO_TICKS(250)) == pdTRUE) {
+            if (now_ms - g_last_lcd_refresh_ms >= 2000u) {
+                g_last_lcd_refresh_ms = now_ms;
+                send_st7789_panel_regs(false);
+            }
             xSemaphoreGive(g_dma_done_sem);
+        } else {
+            ++g_dma_timeouts;
         }
     }
 

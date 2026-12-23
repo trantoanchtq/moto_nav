@@ -20,8 +20,8 @@
     #define PIN_LCD_DC            3
     #define PIN_LCD_RST           1
     #define PIN_LCD_BL            0
-    #define LCD_SPI_HZ            (80 * 1000 * 1000)
-    #define LCD_INVERT_COLOR      true
+    #define LCD_SPI_HZ            (12 * 1000 * 1000)
+    #define LCD_INVERT_COLOR      false
 
     // User & Vehicle I/O
     #define PIN_BTN_USER          9

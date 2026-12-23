@@ -137,11 +137,11 @@ private final class MotoNavBridgeDelegate: NSObject, CLLocationManagerDelegate, 
   }
 
   func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
-    owner?.handleDiscoverServices(peripheral)
+    owner?.handleDiscoverServices(peripheral, error: error)
   }
 
   func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
-    owner?.handleDiscoverChars(peripheral, service: service)
+    owner?.handleDiscoverChars(peripheral, service: service, error: error)
   }
 
   func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
@@ -618,6 +618,7 @@ public class MotoNavNativeModule: Module {
 
   fileprivate func handleBleConnect(_ peripheral: CBPeripheral) {
     UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: MotoNavNativeModule.kLastBleUuidKey)
+    peripheral.delegate = bridgeDelegate
     bleSessionReady = false
     rxChar = nil
     txChar = nil
@@ -651,25 +652,62 @@ public class MotoNavNativeModule: Module {
     }
   }
 
-  fileprivate func handleDiscoverServices(_ peripheral: CBPeripheral) {
-    for svc in peripheral.services ?? [] where svc.uuid == kServiceUuid {
-      peripheral.discoverCharacteristics([kRxCharUuid, kTxCharUuid], for: svc)
+  fileprivate func handleDiscoverServices(_ peripheral: CBPeripheral, error: Error?) {
+    guard peripheral.identifier == targetPeripheral?.identifier else { return }
+    if let error = error {
+      sendEvent("onBleState", ["state": "reconnecting", "error": error.localizedDescription])
+      if bleAutoReconnect {
+        ioQueue.asyncAfter(deadline: .now() + 1.0) { [weak self, weak peripheral] in
+          guard let self = self, let p = peripheral, self.targetPeripheral?.identifier == p.identifier, p.state == .connected else { return }
+          p.discoverServices([kServiceUuid])
+        }
+      }
+      return
     }
+    guard let svc = peripheral.services?.first(where: { $0.uuid == kServiceUuid }) else {
+      sendEvent("onBleState", ["state": "reconnecting", "error": "Service not found"])
+      if bleAutoReconnect {
+        ioQueue.asyncAfter(deadline: .now() + 1.0) { [weak self, weak peripheral] in
+          guard let self = self, let p = peripheral, self.targetPeripheral?.identifier == p.identifier, p.state == .connected else { return }
+          p.discoverServices([kServiceUuid])
+        }
+      }
+      return
+    }
+    peripheral.discoverCharacteristics([kRxCharUuid, kTxCharUuid], for: svc)
   }
 
-  fileprivate func handleDiscoverChars(_ peripheral: CBPeripheral, service: CBService) {
+  fileprivate func handleDiscoverChars(_ peripheral: CBPeripheral, service: CBService, error: Error?) {
+    guard peripheral.identifier == targetPeripheral?.identifier else { return }
+    if let error = error {
+      sendEvent("onBleState", ["state": "reconnecting", "error": error.localizedDescription])
+      return
+    }
     for ch in service.characteristics ?? [] {
       if ch.uuid == kRxCharUuid { rxChar = ch }
-      if ch.uuid == kTxCharUuid {
-        txChar = ch
-        peripheral.setNotifyValue(true, for: ch)
-      }
+      if ch.uuid == kTxCharUuid { txChar = ch }
+    }
+    guard rxChar != nil, let tx = txChar else {
+      sendEvent("onBleState", ["state": "reconnecting", "error": "Characteristics missing"])
+      return
+    }
+    if tx.isNotifying {
+      bleSessionReady = true
+      sendEvent("onBleState", ["state": "connected", "id": peripheral.identifier.uuidString])
+      sendEvent("onBleReady", ["maxWriteLen": max(20, peripheral.maximumWriteValueLength(for: .withoutResponse))])
+    } else {
+      peripheral.setNotifyValue(true, for: tx)
     }
   }
 
   fileprivate func handleNotifyState(_ peripheral: CBPeripheral, characteristic: CBCharacteristic, error: Error?) {
-    guard error == nil,
-          characteristic.uuid == kTxCharUuid,
+    guard peripheral.identifier == targetPeripheral?.identifier else { return }
+    if let error = error {
+      bleSessionReady = false
+      sendEvent("onBleState", ["state": "reconnecting", "error": error.localizedDescription])
+      return
+    }
+    guard characteristic.uuid == kTxCharUuid,
           characteristic.isNotifying,
           rxChar != nil,
           txChar != nil else {
