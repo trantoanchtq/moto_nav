@@ -1028,6 +1028,12 @@ function testAuditFixes() {
   check(Number.isFinite(Date.parse(bundled.updated_at)), 'Bundled lanes must carry updated_at');
   check(bundled.segments.every((s) => s.source !== 'hanoi_corridor_osm_snapped'), 'Template lanes must not ship');
 
+  // F6: no leg may be longer than the renderer can project
+  const long = new RouteGeometry(4, [pt(0, 0), pt(1000, 2800), pt(1010, 2810)], cos, [right(100)]);
+  const legs = long.sM.slice(1).map((s, i) => s - long.sM[i]);
+  check(Math.max(...legs) <= 251, `Longest leg ${Math.max(...legs)} m`);
+  check(Math.abs(long.totalM - Math.hypot(1000, 2800) - Math.hypot(10, 10)) < 2, `Length must not change, got ${long.totalM}`);
+
   // Subsequent tasks insert tests right above this line
   console.log('[PASS] Audit fixes');
 }

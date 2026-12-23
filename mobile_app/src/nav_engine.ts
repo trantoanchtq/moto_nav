@@ -72,6 +72,22 @@ export function headingOfVec(dx: number, dy: number): number {
   return wrapDeg((Math.atan2(dx, dy) * 180.0) / Math.PI);
 }
 
+function splitLongLegs(ptsU: Array<[number, number]>, maxU: number): Array<[number, number]> {
+  const out: Array<[number, number]> = [ptsU[0]];
+  for (let i = 0; i < ptsU.length - 1; i++) {
+    const [ax, ay] = ptsU[i];
+    const [bx, by] = ptsU[i + 1];
+    const len = Math.hypot(bx - ax, by - ay);
+    const steps = Math.max(1, Math.ceil(len / maxU));
+    for (let k = 1; k < steps; k++) {
+      const t = k / steps;
+      out.push([Math.round(ax + (bx - ax) * t), Math.round(ay + (by - ay) * t)]);
+    }
+    out.push([bx, by]);
+  }
+  return out;
+}
+
 export class RouteGeometry {
   readonly routeId: number;
   readonly ptsU: Array<[number, number]>;
@@ -89,14 +105,14 @@ export class RouteGeometry {
   ) {
     if (ptsU.length < 2) throw new Error('RouteGeometry requires >= 2 points');
     this.routeId = routeId;
-    this.ptsU = ptsU;
     this.cosLat = cosLat;
     this.mPerUnit = 0.5 * cosLat;
+    this.ptsU = splitLongLegs(ptsU, 250.0 / this.mPerUnit);
     this.sM = [0.0];
     let acc = 0.0;
-    for (let i = 0; i < ptsU.length - 1; i++) {
-      const a = ptsU[i];
-      const b = ptsU[i + 1];
+    for (let i = 0; i < this.ptsU.length - 1; i++) {
+      const a = this.ptsU[i];
+      const b = this.ptsU[i + 1];
       acc += Math.hypot(b[0] - a[0], b[1] - a[1]) * this.mPerUnit;
       this.sM.push(acc);
     }
