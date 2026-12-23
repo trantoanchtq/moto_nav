@@ -68,6 +68,9 @@ import {
 import {
   fetchGoogleRoute,
   fetchGoongRoute,
+  fetchValhallaRoute,
+  normalizeRoutingPrefs,
+  providerNeedsApiKey,
   resolveGoogleMapsLink,
   streetForDisplay,
   toRouteGeometry,
@@ -127,8 +130,8 @@ const DEFAULT_PREFS: Prefs = {
   linkKind: 'tcp',
   tcpHost: '192.168.100.51',
   tcpPort: '9021',
-  provider: 'goong',
-  apiKeys: { goong: '', google: '' },
+  provider: 'valhalla',
+  apiKeys: { valhalla: '', google: '', goong: '' },
   activityMode: 'otherNavigation',
   theme: 0,
   zoomMode: 0,
@@ -162,13 +165,19 @@ function saveLivePack(rawJson: string | null): void {
 // Move them to expo-secure-store if the app is ever shared beyond its owner.
 function loadPrefs(): Prefs {
   try {
-    return { ...DEFAULT_PREFS, ...JSON.parse(Settings.get(PREFS_KEY) || '{}') };
+    const raw = JSON.parse(Settings.get(PREFS_KEY) || '{}');
+    const routing = normalizeRoutingPrefs(raw?.provider, raw?.apiKeys);
+    return { ...DEFAULT_PREFS, ...raw, ...routing };
   } catch {
     return DEFAULT_PREFS;
   }
 }
 
-const PROVIDER_NAME: Record<RoutingProvider, string> = { goong: 'Goong', google: 'Google' };
+const PROVIDER_NAME: Record<RoutingProvider, string> = {
+  valhalla: 'OSM miễn phí',
+  google: 'Google',
+  goong: 'Goong',
+};
 const LINK_OFF: LinkInfo = { link: 'off', text: 'Chưa kết nối' };
 
 interface ActiveRoute {
@@ -414,7 +423,8 @@ export default function App() {
   const requestRoute = (fix: NativeLocationFix, to: [number, number]): Promise<NormalizedRoute> => {
     const { provider, apiKeys } = prefsRef.current;
     const from: [number, number] = [fix.lat, fix.lon];
-    const key = apiKeys[provider].trim();
+    if (provider === 'valhalla') return fetchValhallaRoute(from, to);
+    const key = (apiKeys[provider] ?? '').trim();
     return provider === 'goong'
       ? fetchGoongRoute(from, to, key)
       : fetchGoogleRoute(from, to, key, 'vn.motonav.companion');
@@ -967,7 +977,11 @@ export default function App() {
     const lon = overridePin ? overridePin.lon : dest?.lon ?? null;
     const label = overridePin ? overridePin.title : dest?.addressQuery ?? 'Điểm đến';
     if (lat === null || lon === null) return;
-    if (!precomputedNorm && !prefsRef.current.apiKeys[prefsRef.current.provider].trim()) {
+    if (
+      !precomputedNorm &&
+      providerNeedsApiKey(prefsRef.current.provider) &&
+      !(prefsRef.current.apiKeys[prefsRef.current.provider] ?? '').trim()
+    ) {
       setNotice(routeProblem(new Error('Missing key')));
       return;
     }
@@ -1035,7 +1049,8 @@ export default function App() {
   }
 
   const providerName = PROVIDER_NAME[prefs.provider];
-  const hasKey = prefs.apiKeys[prefs.provider].trim() !== '';
+  const needsKey = providerNeedsApiKey(prefs.provider);
+  const hasKey = !needsKey || (prefs.apiKeys[prefs.provider] ?? '').trim() !== '';
   const destText = dest ? destInfo(dest) : null;
   const destIsSaved =
     dest !== null && dest.lat !== null && dest.lon !== null &&
@@ -1327,17 +1342,29 @@ export default function App() {
               <Segmented
                 label="Dịch vụ"
                 value={prefs.provider}
-                options={[{ value: 'goong', label: 'Goong' }, { value: 'google', label: 'Google' }]}
+                options={[
+                  { value: 'valhalla', label: 'OSM miễn phí' },
+                  { value: 'google', label: 'Google' },
+                  { value: 'goong', label: 'Goong' },
+                ]}
                 onChange={(provider) => setPrefs({ provider })}
               />
-              <Field
-                label={`API key ${providerName}`}
-                value={prefs.apiKeys[prefs.provider]}
-                onChangeText={(key) => setPrefs({ apiKeys: { ...prefs.apiKeys, [prefs.provider]: key } })}
-                placeholder="Dán key vào đây"
-                secureTextEntry
-              />
-              <Txt kind="small">Key được lưu trên máy này, chỉ gửi tới {providerName} khi tìm đường.</Txt>
+              {needsKey ? (
+                <>
+                  <Field
+                    label={`API key ${providerName}`}
+                    value={prefs.apiKeys[prefs.provider]}
+                    onChangeText={(key) => setPrefs({ apiKeys: { ...prefs.apiKeys, [prefs.provider]: key } })}
+                    placeholder="Dán key vào đây"
+                    secureTextEntry
+                  />
+                  <Txt kind="small">Key được lưu trên máy này, chỉ gửi tới {providerName} khi tìm đường.</Txt>
+                </>
+              ) : (
+                <Txt kind="small">
+                  Dùng máy chủ Valhalla OpenStreetMap công cộng (chế độ xe máy, không cần API key, không có báo kẹt xe).
+                </Txt>
+              )}
             </View>
 
             <View style={st.section}>
@@ -1455,7 +1482,9 @@ export default function App() {
 
             <View style={st.section}>
               <Txt kind="heading">Nguồn dữ liệu</Txt>
-              <Txt kind="small">Bản đồ: © OpenStreetMap contributors, giấy phép ODbL (openstreetmap.org/copyright)</Txt>
+              <Txt kind="small">
+                Bản đồ &amp; dẫn đường: © OpenStreetMap contributors, giấy phép ODbL; định tuyến Valhalla (FOSSGIS)
+              </Txt>
               <Txt kind="small">Biển báo: Mapillary, giấy phép CC BY-SA 4.0 (mapillary.com)</Txt>
             </View>
           </ScrollView>

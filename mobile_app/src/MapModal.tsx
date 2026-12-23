@@ -260,7 +260,7 @@ export function MapModal({
   };
 
   // Google's terms forbid showing its routes on another company's map
-  const canPreview = hasRoutingKey && provider === 'goong';
+  const canPreview = hasRoutingKey && provider !== 'google';
   const routeHidden = mode === 'ride' && activeRoute !== null && activeRoute.coords.length < 2;
   const routeSummary = mode === 'ride' ? activeRoute : previewNorm;
 
@@ -413,7 +413,7 @@ export function MapModal({
               <>
                 {routeHidden ? (
                   <Txt kind="small">
-                    Tuyến của Google không được phép vẽ trên bản đồ Apple. Muốn xem tuyến ở đây, chọn Goong trong Cài đặt.
+                    Tuyến của Google không được phép vẽ trên bản đồ Apple. Muốn xem tuyến ở đây, chọn OSM miễn phí hoặc Goong trong Cài đặt.
                   </Txt>
                 ) : activeRoute?.turnText ? (
                   <Txt kind="strong" numberOfLines={2}>{activeRoute.turnText}</Txt>

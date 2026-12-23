@@ -18,10 +18,13 @@ import {
   LANE_FORBID_MOTO,
   LANE_MOTO_ONLY,
   LANE_RECOMMENDED,
+  MAN_ALLEY_LEFT,
+  MAN_ALLEY_RIGHT,
   MAN_ARRIVE,
   MAN_LEFT,
   MAN_RIGHT,
   MAN_ROUNDABOUT,
+  MAN_UTURN_RIGHT,
   MSG_POSE,
   MSG_ROUTE_CHUNK,
   MSG_TILE,
@@ -75,10 +78,14 @@ import {
 } from '../src/nav_engine.ts';
 import {
   decodePolyline5,
+  decodePolyline6,
   enrichVietnamInstruction,
+  normalizeRoutingPrefs,
   parseGoongDirectionsResponse,
   parseGoogleMapsUrl,
   parseGoogleRoutesResponse,
+  parseValhallaRouteResponse,
+  providerNeedsApiKey,
   streetForDisplay,
   toRouteGeometry,
 } from '../src/route_adapter.ts';
@@ -353,7 +360,84 @@ function testRouteAdapter() {
       geom.maneuvers[2].type === MAN_ARRIVE,
     'toRouteGeometry start-of-step + MAN_ARRIVE mapping failed',
   );
-  console.log('[PASS] RouteAdapter & Google Maps !3d!4d link parser');
+
+  // Polyline6 + Valhalla OSM Hanoi fixture (roundabout type 26/27, U-turn right, alley, trailing '.')
+  const p6 = decodePolyline6('gkjbg@_c`|hEv|A_X~mD_q@');
+  check(
+    p6.length === 3 &&
+      Math.abs(p6[0][0] - 21.0265) < 1e-5 &&
+      Math.abs(p6[0][1] - 105.8576) < 1e-5 &&
+      Math.abs(p6[2][0] - 21.0222) < 1e-5 &&
+      Math.abs(p6[2][1] - 105.8588) < 1e-5,
+    'Polyline6 decode failed',
+  );
+  const valNorm = parseValhallaRouteResponse({
+    trip: {
+      summary: { length: 0.659, time: 145.4 },
+      legs: [
+        {
+          summary: { length: 0.659, time: 145.4 },
+          shape: 'gkjbg@_c`|hEv|A_X~mD_q@',
+          maneuvers: [
+            { type: 2, instruction: 'Lái về phía nam trên Phố Tông Đản.', length: 0.119 },
+            {
+              type: 26,
+              instruction: 'Đi vào Quảng trường Cách mạng Tháng Tám và rẽ ra ngoài tại đoạn rẽ thứ 4 vào Phố Lê Thánh Tông.',
+              roundabout_exit_count: 4,
+              length: 0.07,
+            },
+            { type: 27, instruction: 'Rẽ ra khỏi vòng xuyến vào Phố Lê Thánh Tông.', length: 0.153 },
+            { type: 12, instruction: 'Quay đầu bên phải tại Phố Lê Thánh Tông.', length: 0.12 },
+            { type: 10, instruction: 'Rẽ phải vào Ngõ 3B Đặng Thái Thân.', length: 0.197 },
+            { type: 4, instruction: 'Bạn đã tới nơi.', length: 0.0 },
+          ],
+        },
+      ],
+    },
+  });
+  check(
+    valNorm.provider === 'valhalla' &&
+      valNorm.distanceM === 659 &&
+      valNorm.durationS === 145 &&
+      valNorm.roundaboutSteps === 1 &&
+      valNorm.alleySteps === 1 &&
+      valNorm.steps[0].instruction === 'Lái về phía nam trên Phố Tông Đản' &&
+      streetForDisplay(valNorm.steps[4].instruction) === 'Ngõ 3B Đặng Thái Thân',
+    'Valhalla route parse failed',
+  );
+  const valGeom = toRouteGeometry(12, valNorm);
+  check(
+    valGeom.maneuvers.length === 6 &&
+      valGeom.maneuvers[1].type === MAN_ROUNDABOUT &&
+      valGeom.maneuvers[1].exitOrMod === 4 &&
+      valGeom.maneuvers[3].type === MAN_UTURN_RIGHT &&
+      valGeom.maneuvers[4].type === MAN_ALLEY_RIGHT &&
+      valGeom.maneuvers.filter((m) => m.type === MAN_ARRIVE).length === 1,
+    'Valhalla toRouteGeometry maneuver mapping failed',
+  );
+  check(
+    !providerNeedsApiKey('valhalla') && providerNeedsApiKey('google') && providerNeedsApiKey('goong'),
+    'providerNeedsApiKey mismatch',
+  );
+  const migratedGoong = normalizeRoutingPrefs('goong', { goong: '', google: 'gk' });
+  check(
+    migratedGoong.provider === 'valhalla' &&
+      migratedGoong.apiKeys.valhalla === '' &&
+      migratedGoong.apiKeys.google === 'gk',
+    'Unconfigured goong pref must migrate to valhalla',
+  );
+  const keptGoong = normalizeRoutingPrefs('goong', { goong: 'mykey' });
+  check(keptGoong.provider === 'goong' && keptGoong.apiKeys.goong === 'mykey', 'Configured goong must be preserved');
+  const keptGoogle = normalizeRoutingPrefs('google', { google: '' });
+  check(keptGoogle.provider === 'google' && keptGoogle.apiKeys.valhalla === '', 'Selected google must be preserved');
+  check(
+    !routeProblem(new Error('Valhalla rate limit (429)')).fix &&
+      !routeProblem(new Error('Invalid Valhalla route: no motorcycle path')).fix &&
+      !routeProblem(new Error('Valhalla request timed out')).fix &&
+      routeProblem(new Error('Google Routes HTTP 403')).fix === 'api-key',
+    'Valhalla routeProblem mapping failed',
+  );
+  console.log('[PASS] RouteAdapter, Valhalla OSM & Google Maps !3d!4d link parser');
 }
 
 function testOfflineDataAndTransport() {

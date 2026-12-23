@@ -162,6 +162,7 @@ export function routeProblem(err: unknown): Problem {
   const msg = String((err as any)?.message ?? err);
   if (msg === 'NO_GPS') return { text: 'Chưa bắt được GPS. Ra chỗ thoáng rồi thử lại.' };
   if (/^Missing/.test(msg)) return { text: 'Chưa có API key để tìm đường.', fix: 'api-key' };
+  if (/rate limit/i.test(msg)) return { text: 'Máy chủ OSM miễn phí đang bận. Thử lại sau vài giây hoặc đổi sang Google.' };
   const http = /HTTP (\d+)/.exec(msg)?.[1];
   if (http === '400' || http === '401' || http === '403') {
     return { text: `API key bị từ chối (lỗi ${http}).`, fix: 'api-key' };

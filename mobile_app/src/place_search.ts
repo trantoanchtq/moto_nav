@@ -13,7 +13,7 @@ import {
   SIGN_RAILWAY,
   unitsToLatLon,
 } from './protocol_v2.ts';
-import { parseGoogleMapsUrl } from './route_adapter.ts';
+import { parseGoogleMapsUrl, type RoutingProvider } from './route_adapter.ts';
 import type { SignAlertEntry } from './signs_lanes.ts';
 
 export interface PlaceSuggestion {
@@ -137,7 +137,7 @@ export async function searchPlacesUnified(params: {
   query: string;
   nearLat: number;
   nearLon: number;
-  provider: 'goong' | 'google';
+  provider: RoutingProvider;
   goongKey: string;
   nativeSearch?: (query: string, lat: number, lon: number) => Promise<NativePlaceResult[]>;
 }): Promise<PlaceSuggestion[]> {

@@ -20,12 +20,39 @@ import {
   MAN_SLIGHT_RIGHT,
   MAN_STRAIGHT,
   MAN_UTURN_LEFT,
+  MAN_UTURN_RIGHT,
   cosLat0Q15,
   latLonToUnits,
 } from './protocol_v2.ts';
 import { RouteGeometry, type RouteManeuver } from './nav_engine.ts';
 
-export type RoutingProvider = 'goong' | 'google';
+export type RoutingProvider = 'valhalla' | 'google' | 'goong';
+
+export const VALHALLA_DEFAULT_URL = 'https://valhalla1.openstreetmap.de/route';
+
+export function providerNeedsApiKey(provider: RoutingProvider): boolean {
+  return provider !== 'valhalla';
+}
+
+export function normalizeRoutingPrefs(
+  savedProvider: unknown,
+  savedApiKeys: unknown,
+): { provider: RoutingProvider; apiKeys: Record<RoutingProvider, string> } {
+  const apiKeys: Record<RoutingProvider, string> = { valhalla: '', google: '', goong: '' };
+  if (savedApiKeys && typeof savedApiKeys === 'object') {
+    const rec = savedApiKeys as Record<string, unknown>;
+    if (typeof rec.valhalla === 'string') apiKeys.valhalla = rec.valhalla;
+    if (typeof rec.google === 'string') apiKeys.google = rec.google;
+    if (typeof rec.goong === 'string') apiKeys.goong = rec.goong;
+  }
+  let provider: RoutingProvider = 'valhalla';
+  if (savedProvider === 'valhalla' || savedProvider === 'google') {
+    provider = savedProvider;
+  } else if (savedProvider === 'goong' && apiKeys.goong.trim() !== '') {
+    provider = 'goong';
+  }
+  return { provider, apiKeys };
+}
 
 export interface RouteStep {
   instruction: string;
@@ -57,7 +84,7 @@ export interface ParsedGoogleMapsLink {
 const ALLEY_RE = /(?:^|[\s,/.-])(hẻm|ngõ|ngách|kiệt)(?=$|[\s,/.-])/iu;
 const ROUNDABOUT_EXIT_RE = /lối ra thứ\s+(\d+)/iu;
 
-export function decodePolyline5(encoded: string): Array<[number, number]> {
+function decodePolyline(encoded: string, scale: number): Array<[number, number]> {
   const pts: Array<[number, number]> = [];
   let idx = 0;
   let lat = 0;
@@ -77,9 +104,17 @@ export function decodePolyline5(encoded: string): Array<[number, number]> {
       if (coordIdx === 0) lat += delta;
       else lng += delta;
     }
-    pts.push([lat / 1e5, lng / 1e5]);
+    pts.push([lat / scale, lng / scale]);
   }
   return pts;
+}
+
+export function decodePolyline5(encoded: string): Array<[number, number]> {
+  return decodePolyline(encoded, 1e5);
+}
+
+export function decodePolyline6(encoded: string): Array<[number, number]> {
+  return decodePolyline(encoded, 1e6);
 }
 
 export function enrichVietnamInstruction(text: string): { roundaboutExit: number; isAlley: boolean } {
@@ -95,6 +130,7 @@ export function enrichVietnamInstruction(text: string): { roundaboutExit: number
 export function mapStepManeuverType(rawManeuver: string, isAlley: boolean, roundaboutExit: number): number {
   const m = (rawManeuver || '').toLowerCase();
   if (roundaboutExit > 0 || m.includes('roundabout')) return MAN_ROUNDABOUT;
+  if (m.includes('uturn-right') || m.includes('uturn_right')) return MAN_UTURN_RIGHT;
   if (m.includes('uturn') || m.includes('u-turn')) return MAN_UTURN_LEFT;
   if (m.includes('sharp-left') || m.includes('sharp_left')) return MAN_SHARP_LEFT;
   if (m.includes('sharp-right') || m.includes('sharp_right')) return MAN_SHARP_RIGHT;
@@ -180,6 +216,122 @@ export function parseGoogleRoutesResponse(data: any): NormalizedRoute {
     alleySteps,
     roundaboutSteps,
   };
+}
+
+function valhallaManeuverName(type: number): string {
+  switch (type) {
+    case 1:
+    case 2:
+    case 3:
+      return 'depart';
+    case 4:
+    case 5:
+    case 6:
+      return 'arrive';
+    case 9:
+    case 18:
+    case 20:
+    case 23:
+    case 27:
+    case 37:
+      return 'slight-right';
+    case 10:
+      return 'turn-right';
+    case 11:
+      return 'sharp-right';
+    case 12:
+      return 'uturn-right';
+    case 13:
+      return 'uturn-left';
+    case 14:
+      return 'sharp-left';
+    case 15:
+      return 'turn-left';
+    case 16:
+    case 19:
+    case 21:
+    case 24:
+    case 38:
+      return 'slight-left';
+    case 26:
+      return 'roundabout';
+    default:
+      return 'straight';
+  }
+}
+
+export function parseValhallaRouteResponse(data: any): NormalizedRoute {
+  const leg = data?.trip?.legs?.[0];
+  if (!leg || typeof leg.shape !== 'string') throw new Error('Invalid Valhalla route payload');
+  const coords = decodePolyline6(leg.shape);
+  if (coords.length < 2) throw new Error('Invalid Valhalla route: < 2 points');
+  const steps: RouteStep[] = [];
+  let alleySteps = 0;
+  let roundaboutSteps = 0;
+  for (const m of leg.maneuvers || []) {
+    const instr = String(m.instruction || '').trim().replace(/\.$/, '');
+    const enr = enrichVietnamInstruction(instr);
+    const typeNum = Number(m.type || 0);
+    const roundaboutExit =
+      typeNum === 26 ? Number(m.roundabout_exit_count || 0) || enr.roundaboutExit : 0;
+    if (enr.isAlley) alleySteps += 1;
+    if (typeNum === 26 || roundaboutExit > 0) roundaboutSteps += 1;
+    steps.push({
+      instruction: instr,
+      distanceM: Math.round(Number(m.length || 0) * 1000),
+      maneuver: valhallaManeuverName(typeNum),
+      roundaboutExit,
+      isAlley: enr.isAlley,
+    });
+  }
+  return {
+    provider: 'valhalla',
+    distanceM: Math.round(Number(leg.summary?.length ?? data?.trip?.summary?.length ?? 0) * 1000),
+    durationS: Math.round(Number(leg.summary?.time ?? data?.trip?.summary?.time ?? 0)),
+    coords,
+    steps,
+    alleySteps,
+    roundaboutSteps,
+  };
+}
+
+export async function fetchValhallaRoute(
+  origin: [number, number],
+  dest: [number, number],
+  endpoint = VALHALLA_DEFAULT_URL,
+): Promise<NormalizedRoute> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 15000);
+  try {
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'MotoNav/2.1',
+      },
+      body: JSON.stringify({
+        locations: [
+          { lat: origin[0], lon: origin[1] },
+          { lat: dest[0], lon: dest[1] },
+        ],
+        costing: 'motorcycle',
+        costing_options: { motorcycle: { use_highways: 0.2, use_trails: 0.0 } },
+        directions_options: { units: 'kilometers', language: 'vi-VN' },
+      }),
+      signal: ctrl.signal,
+    });
+    if (!resp.ok) {
+      if (resp.status === 400) throw new Error('Invalid Valhalla route: no motorcycle path');
+      if (resp.status === 429) throw new Error('Valhalla rate limit (429)');
+      throw new Error(`Valhalla HTTP ${resp.status}`);
+    }
+    return parseValhallaRouteResponse(await resp.json());
+  } catch (err: any) {
+    if (err?.name === 'AbortError') throw new Error('Valhalla request timed out');
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function fetchGoongRoute(

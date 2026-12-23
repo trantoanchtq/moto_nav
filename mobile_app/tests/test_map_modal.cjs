@@ -192,6 +192,7 @@ const check = (ok, msg) => {
     const pin = { lat: 21, lon: 105.8, title: 'X' };
     check(open({ hasRoutingKey: false, initialPin: pin }).buttons().join() === 'Chọn điểm này', 'Without an API key there is one clear button');
     check(!open({ provider: 'google', initialPin: pin }).buttons().includes('Xem tuyến'), 'No route preview with Google');
+    check(open({ provider: 'valhalla', initialPin: pin }).buttons().includes('Xem tuyến'), 'Route preview works with Valhalla OSM');
     const m = open({ initialPin: pin, onPreviewRoute: async () => { throw new Error('Goong Direction HTTP 403'); } });
     m.press('Xem tuyến');
     await tick();
