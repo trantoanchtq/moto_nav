@@ -69,6 +69,7 @@ import {
   LaneDatabase,
   TrafficSignTracker,
   UserPinStore,
+  isLivePackFresh,
   validateLivePack,
   type UserSignPin,
   type ValidatedLivePack,
@@ -109,11 +110,15 @@ const DEFAULT_PREFS: Prefs = {
   pins: [],
 };
 
+const BUNDLED_LANES_UPDATED_AT =
+  typeof (hanoiLanesJson as any).updated_at === 'string' ? (hanoiLanesJson as any).updated_at : '';
+
 function loadLivePack(): ValidatedLivePack | null {
   try {
     const raw = Settings.get(LIVE_PACK_KEY);
     if (!raw || typeof raw !== 'string') return null;
-    return validateLivePack(JSON.parse(raw));
+    const pack = validateLivePack(JSON.parse(raw));
+    return isLivePackFresh(pack.updatedAt, BUNDLED_LANES_UPDATED_AT) ? pack : null;
   } catch {
     return null;
   }
@@ -577,6 +582,10 @@ export default function App() {
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const text = await resp.text();
       const validated = validateLivePack(JSON.parse(text));
+      if (!isLivePackFresh(validated.updatedAt, BUNDLED_LANES_UPDATED_AT)) {
+        setSyncMsg('Bỏ qua: gói này cũ hơn dữ liệu có sẵn trong app');
+        return;
+      }
       saveLivePack(text);
       reloadLocalData(validated);
       setSyncMsg(`Đã nạp ${validated.laneCount} đoạn làn, ${validated.alertCount} cảnh báo`);

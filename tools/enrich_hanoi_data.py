@@ -494,16 +494,18 @@ def sync_and_export(
 ) -> dict:
     lanes_data = json.loads(lanes_path.read_text(encoding="utf-8"))
     signs_data = json.loads(signs_path.read_text(encoding="utf-8"))
+    updated_at = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    lanes_data["updated_at"] = updated_at
+    lanes_text = json.dumps(lanes_data, ensure_ascii=False, indent=2)
+    lanes_path.write_text(lanes_text, encoding="utf-8")
     MOBILE_DATA_DIR.mkdir(parents=True, exist_ok=True)
-    (MOBILE_DATA_DIR / "hanoi_lanes.json").write_text(
-        json.dumps(lanes_data, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    (MOBILE_DATA_DIR / "hanoi_lanes.json").write_text(lanes_text, encoding="utf-8")
     (MOBILE_DATA_DIR / "vn_extra_signs.json").write_text(
         json.dumps(signs_data, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     live_pack = {
         "schema_version": 1,
-        "updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+        "updated_at": updated_at,
         "lanes": lanes_data,
         "signs": signs_data,
     }
@@ -629,9 +631,11 @@ def build_from_overpass(merge_bin: bool = True) -> dict:
 
     new_alerts = dedup_alerts(new_alerts, radius_m=25.0)
 
-    # Build bidirectional OSM-snapped lane corridors + explicit OSM lane tags
+    # Build bidirectional OSM-snapped lane corridors (verified only) + explicit OSM lane tags
     corridor_segs: list[dict] = []
     for spec in CORRIDOR_SPECS:
+        if not spec.get("verified"):
+            continue
         segs = corridor_ways_to_segments(ways, spec)
         print(f"      Corridor {spec['road']}: {len(segs)} directional segments")
         corridor_segs.extend(segs)

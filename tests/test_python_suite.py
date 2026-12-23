@@ -205,24 +205,19 @@ def test_hanoi_lanes_matcher():
     lanes_path = ROOT / "data" / "hanoi_lanes.json"
     db = phone_sim.LaneDatabase(lanes_path)
     assert len(db.segments) >= 6
-    # On Pham Van Dong northbound (4 lanes, 2 inner forbidden)
-    px, py = protocol_v2.latlon_to_units(21.0550, 105.7823)
-    m = db.match(px, py, 8.0)
-    assert m is not None
-    lanes, flags, dist_m = m
-    assert len(lanes) == 4 and dist_m == 0
-    assert (lanes[0] & protocol_v2.LANE_FORBID_MOTO) != 0
-    assert (lanes[1] & protocol_v2.LANE_FORBID_MOTO) != 0
-    assert (lanes[2] & protocol_v2.LANE_FORBID_MOTO) == 0
-    assert (flags & protocol_v2.LANE_FLAG_DIVIDER) != 0
-    # Opposite direction now matches real OSM southbound Phạm Văn Đồng carriageway
-    m_sb = db.match(px, py, 188.0)
-    assert m_sb is not None and len(m_sb[0]) == 4
-    assert (m_sb[0][0] & protocol_v2.LANE_FORBID_MOTO) != 0
-    assert (m_sb[0][2] & protocol_v2.LANE_MOTO_ONLY) != 0
+    # Võ Văn Kiệt, OSM way 1594498371: inner lane banned, outer lane allowed
+    px, py = protocol_v2.latlon_to_units(21.120092, 105.783004)
+    m = db.match(px, py, 163.0)
+    assert m is not None and len(m[0]) == 3 and m[2] == 0
+    assert (m[0][0] & protocol_v2.LANE_FORBID_MOTO) != 0
+    assert (m[0][2] & protocol_v2.LANE_FORBID_MOTO) == 0
+    assert (m[1] & protocol_v2.LANE_FLAG_DIVIDER) != 0
     # Perpendicular heading must NOT match
-    assert db.match(px, py, 98.0) is None
-    assert len(db.segments) >= 400
+    assert db.match(px, py, 253.0) is None
+    # Phạm Văn Đồng had only template lanes, which nobody checked on the road: show nothing
+    px, py = protocol_v2.latlon_to_units(21.0550, 105.7823)
+    assert db.match(px, py, 8.0) is None
+    assert len(db.segments) >= 500
 
 
 def test_speed_camera_tracker():

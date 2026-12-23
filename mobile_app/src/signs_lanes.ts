@@ -553,6 +553,13 @@ export interface ValidatedLivePack {
   speedZoneCount: number;
 }
 
+/** Return true when a downloaded live pack is at least as new as bundled data. */
+export function isLivePackFresh(packUpdatedAt: string, bundledUpdatedAt: string): boolean {
+  const p = Date.parse(packUpdatedAt);
+  const b = Date.parse(bundledUpdatedAt);
+  return Number.isFinite(p) && Number.isFinite(b) && p >= b;
+}
+
 /** Validate a fetched hanoi_live_pack.json before saving or hot-reloading into memory. */
 export function validateLivePack(raw: any): ValidatedLivePack {
   if (!raw || typeof raw !== 'object') {

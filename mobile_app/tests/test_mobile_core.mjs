@@ -82,6 +82,7 @@ import {
   LaneDatabase,
   TrafficSignTracker,
   UserPinStore,
+  isLivePackFresh,
   validateLivePack,
 } from '../src/signs_lanes.ts';
 import { MotoNavSession } from '../src/transport.ts';
@@ -352,13 +353,15 @@ function testOfflineDataAndTransport() {
   // Hanoi + demo lanes
   const laneDb = new LaneDatabase();
   laneDb.loadJson(JSON.parse(fs.readFileSync(path.join(MOTO_NAV_DIR, 'data', 'hanoi_lanes.json'), 'utf-8')));
-  const [hx, hy] = latLonToUnits(21.0550, 105.7823); // Real Pham Van Dong NB centerline
-  const hanoiLanes = laneDb.match(hx, hy, 8);
-  check(hanoiLanes !== null && hanoiLanes.lanes.length === 4 && (hanoiLanes.lanes[0] & LANE_FORBID_MOTO) !== 0, 'Hanoi lane match failed');
-  check((hanoiLanes.lanes[2] & LANE_MOTO_ONLY) !== 0, 'Hanoi PVD lane 3 must carry LANE_MOTO_ONLY');
-  const pvdSb = laneDb.match(hx, hy, 188);
-  check(pvdSb !== null && pvdSb.lanes.length === 4, 'Hanoi PVD southbound lane match failed');
-  check(laneDb.segments.length >= 400, `Expected enriched Hanoi lanes >= 400, got ${laneDb.segments.length}`);
+  const kiet = latLonToUnits(21.120092, 105.783004); // Võ Văn Kiệt, OSM way 1594498371
+  const kietLanes = laneDb.match(kiet[0], kiet[1], 163);
+  check(kietLanes !== null && kietLanes.lanes.length === 3, 'OSM-tagged lane match failed');
+  check((kietLanes.lanes[0] & LANE_FORBID_MOTO) !== 0 && (kietLanes.lanes[2] & LANE_FORBID_MOTO) === 0, 'Võ Văn Kiệt: inner lane banned, outer lane allowed');
+  const phong = latLonToUnits(20.976907, 105.840821); // Giải Phóng, OSM way 37371053
+  check((laneDb.match(phong[0], phong[1], 181).lanes[1] & LANE_MOTO_ONLY) !== 0, 'Giải Phóng: lane 2 is motorcycle only');
+  const pvd = latLonToUnits(21.055, 105.7823);
+  check(laneDb.match(pvd[0], pvd[1], 8) === null, 'Phạm Văn Đồng has only template lanes: show nothing');
+  check(laneDb.segments.length >= 500, `Expected >= 500 OSM-tagged lanes, got ${laneDb.segments.length}`);
   const extraSigns = JSON.parse(fs.readFileSync(path.join(MOTO_NAV_DIR, 'data', 'vn_extra_signs.json'), 'utf-8'));
   const hnAiAlerts = (extraSigns.alerts || []).filter((a) => a.source === 'osm_overpass_intersection');
   check(hnAiAlerts.length >= 35, `Expected >= 35 OSM-verified Hanoi AI camera intersections, got ${hnAiAlerts.length}`);
@@ -1017,6 +1020,13 @@ function testAuditFixes() {
   const [px, py] = latLonToUnits(21.0301, 105.85);
   pinned.removeAlert(SIGN_CAM_RED_LIGHT, px, py);
   check(pinned.evaluate(ax, ay, 0, 8, null, null, false).alerts.length === 1, 'Undoing the pin keeps the camera');
+
+  // F5: old downloads never override newer bundled data
+  check(isLivePackFresh('2026-12-23T08:00:00+00:00', '2026-12-23T08:00:00+00:00'), 'Same age is fine');
+  check(!isLivePackFresh('2026-12-20T08:00:00Z', '2026-12-23T08:00:00+00:00') && !isLivePackFresh('', '2026-12-23T08:00:00+00:00'), 'Old or undated pack must be ignored');
+  const bundled = JSON.parse(fs.readFileSync(path.join(MOBILE_DIR, 'src', 'data', 'hanoi_lanes.json'), 'utf-8'));
+  check(Number.isFinite(Date.parse(bundled.updated_at)), 'Bundled lanes must carry updated_at');
+  check(bundled.segments.every((s) => s.source !== 'hanoi_corridor_osm_snapped'), 'Template lanes must not ship');
 
   // Subsequent tasks insert tests right above this line
   console.log('[PASS] Audit fixes');
