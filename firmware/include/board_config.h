@@ -20,11 +20,11 @@
     #define PIN_LCD_DC            3
     #define PIN_LCD_RST           1
     #define PIN_LCD_BL            0
-    #define LCD_SPI_HZ            (12 * 1000 * 1000)
+    #define LCD_SPI_HZ            (40 * 1000 * 1000)
     #define LCD_INVERT_COLOR      false
 
-    // User & Vehicle I/O
-    #define PIN_BTN_USER          9
+    // User & Vehicle I/O (sealed waterproof enclosure: controlled from phone app)
+    #define PIN_BTN_USER          (-1)
     #define PIN_BTN_ZOOM_IN       (-1)
     #define PIN_BTN_ZOOM_OUT      (-1)
     #define PIN_ACC_SENSE         20

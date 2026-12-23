@@ -578,7 +578,7 @@ public class MotoNavNativeModule: Module {
       "courseDeg": loc.course,
       "courseAccDeg": loc.courseAccuracy >= 0 ? loc.courseAccuracy : 99.0,
       "hAccM": loc.horizontalAccuracy >= 0 ? loc.horizontalAccuracy : 99.0,
-      "gpsOk": loc.horizontalAccuracy >= 0 && loc.horizontalAccuracy <= 65.0
+      "gpsOk": loc.horizontalAccuracy >= 0 && loc.horizontalAccuracy <= 80.0
     ])
   }
 

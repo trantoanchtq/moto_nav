@@ -13,6 +13,7 @@
 #include "../core/dead_reckoning.hpp"
 #include "../core/fixed_math.hpp"
 #include "../core/font_vn.hpp"
+#include "../core/hud_240x320.hpp"
 #include "../core/map_state.hpp"
 #include "../core/moto_nav_engine.hpp"
 #include "../protocol/byte_io.hpp"
@@ -464,8 +465,9 @@ void test_dead_reckoning_and_can() {
     CHECK(d2.dist_to_turn_m == 0u);
     CHECK(d2.is_stale == false);
 
-    // Stale >2s and Lost >5s
-    DisplayPose d3 = dr.update(ms, 3100u);
+    // Moving: stale >3.5s and lost >5s
+    CHECK(!dr.update(ms, 3100u).is_stale);
+    DisplayPose d3 = dr.update(ms, 4600u);
     CHECK(d3.is_stale && !d3.gps_lost);
     DisplayPose d4 = dr.update(ms, 6200u);
     CHECK(d4.gps_lost);
@@ -485,6 +487,50 @@ void test_dead_reckoning_and_can() {
     dr.on_new_pose(ms, 7000u);
     DisplayPose ds = dr.update(ms, 7500u);
     CHECK(ds.stopped && ds.s_cur_dm == 1100u && ds.speed_cmps == 0u);
+
+    // Stationary iOS updates can pause 5-15s without being lost GPS
+    ms.pose.flags = FLAG_GPS_OK | FLAG_STOPPED;
+    ms.pose_rx_ms = 10000u;
+    dr.on_new_pose(ms, 10000u);
+    DisplayPose ds15 = dr.update(ms, 25000u);
+    CHECK(!ds15.is_stale && !ds15.gps_lost);
+    DisplayPose ds25 = dr.update(ms, 35000u);
+    CHECK(ds25.is_stale && !ds25.gps_lost);
+    DisplayPose ds50 = dr.update(ms, 60000u);
+    CHECK(ds50.gps_lost);
+
+    // TRIP_CLOCK screen_mode = 0xFE requests Wi-Fi OTA once and preserves previous screen_mode
+    MotoNavEngine eng;
+    eng.init(HW_ESP32_C3, 240, 320, CAP_NONE, 42u);
+    uint8_t body[16];
+    uint8_t wire[32];
+    TripClockMsg t1{500u, 10u, 600u, 80u, 2u};
+    size_t blen = encode_trip_clock(t1, body, sizeof(body));
+    size_t wlen = encode_frames(static_cast<uint8_t>(MsgType::TRIP_CLOCK), 1u, body, blen, wire, sizeof(wire));
+    eng.ingest_rx_bytes(wire, wlen);
+    eng.process_rx(1000u);
+    CHECK(eng.state().trip.screen_mode == 2u && !eng.consume_ota_request());
+
+    TripClockMsg t_ota{0u, 0u, 600u, 255u, 0xFEu};
+    blen = encode_trip_clock(t_ota, body, sizeof(body));
+    wlen = encode_frames(static_cast<uint8_t>(MsgType::TRIP_CLOCK), 2u, body, blen, wire, sizeof(wire));
+    eng.ingest_rx_bytes(wire, wlen);
+    eng.process_rx(1100u);
+    CHECK(eng.state().trip.screen_mode == 2u);
+    CHECK(eng.consume_ota_request());
+    CHECK(!eng.consume_ota_request());
+
+    // render_ota_band draws both background and foreground pixels
+    std::vector<uint16_t> ota_fb(240u * 320u, 0u);
+    for (int y = 0; y < 320; y += 32) {
+        render_ota_band(240, 320, 0u, "Nạp OTA Wi-Fi", "Wi-Fi: MotoNav-OTA", "MK: 12345678", 55, y, 32, ota_fb.data() + y * 240, false);
+    }
+    uint16_t pmin = 0xFFFFu, pmax = 0u;
+    for (uint16_t p : ota_fb) {
+        if (p < pmin) pmin = p;
+        if (p > pmax) pmax = p;
+    }
+    CHECK(pmin != pmax);
 }
 
 void test_band_render_and_png(const std::string& out_dir) {

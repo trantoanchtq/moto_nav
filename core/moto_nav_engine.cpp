@@ -17,6 +17,7 @@ void MotoNavEngine::init(uint8_t hw_kind, uint16_t w, uint16_t h, uint16_t caps,
     tx_tail_ = 0u;
     rx_msgs_ok_ = 0u;
     rx_msgs_err_ = 0u;
+    ota_requested_ = false;
 
     rx_ring_.reset();
     parser_.reset();
@@ -178,7 +179,12 @@ void MotoNavEngine::on_message(const ParsedMessage& msg) noexcept {
             if (decode_trip_clock(msg.body, msg.body_len, m)) {
                 const uint8_t prev_mode = state_.has_trip ? state_.trip.screen_mode : 1u;
                 state_.trip = m;
-                if (m.screen_mode == 0xFFu) state_.trip.screen_mode = prev_mode;
+                if (m.screen_mode == 0xFEu) {
+                    ota_requested_ = true;
+                    state_.trip.screen_mode = prev_mode;
+                } else if (m.screen_mode == 0xFFu) {
+                    state_.trip.screen_mode = prev_mode;
+                }
                 state_.has_trip = true;
                 state_.trip_rx_ms = current_ms_;
                 ++rx_msgs_ok_;
@@ -256,7 +262,8 @@ const FrameScene& MotoNavEngine::tick_and_prepare(uint32_t now_ms) noexcept {
     current_ms_ = now_ms;
     last_pose_ = dr_.update(state_, now_ms);
     // Phone gone for long: an old map with an old speed is worse than saying so
-    const bool signal_lost = state_.has_pose && (now_ms - state_.pose_rx_ms > 30000u);
+    const uint32_t sig_lost_ms = (last_pose_.stopped && last_pose_.gps_ok) ? 90000u : 30000u;
+    const bool signal_lost = state_.has_pose && (now_ms - state_.pose_rx_ms > sig_lost_ms);
     if (signal_lost) last_pose_.valid = false;
     if (last_pose_.valid) {
         const int32_t cam_x_u = (last_pose_.x_q4 >> 4) + state_.pan_x_u;
@@ -367,6 +374,12 @@ void MotoNavEngine::set_lane_info(const LaneInfoMsg& m) noexcept {
 void MotoNavEngine::set_traffic_sign(const TrafficSignMsg& m) noexcept {
     state_.traffic_sign = m;
     state_.has_traffic_sign = (m.speed_limit_kmh > 0u || m.alert_count > 0u);
+}
+
+bool MotoNavEngine::consume_ota_request() noexcept {
+    const bool req = ota_requested_;
+    ota_requested_ = false;
+    return req;
 }
 
 } // namespace motonav

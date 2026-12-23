@@ -89,8 +89,10 @@ DisplayPose DeadReckoning::update(const MapState& state, uint32_t now_ms) noexce
     out.snapped = snapped_flag;
     out.off_route = off_route_flag;
     out.stopped = stopped_flag;
-    out.is_stale = (age_ms > 2000u);
-    out.gps_lost = (age_ms > 5000u) || !gps_flag;
+    const uint32_t stale_ms = (stopped_flag && gps_flag) ? 20000u : 3500u;
+    const uint32_t lost_ms = (stopped_flag && gps_flag) ? 45000u : 5000u;
+    out.is_stale = (age_ms > stale_ms);
+    out.gps_lost = (age_ms > lost_ms) || !gps_flag;
 
     const SpeedSample spd = fused_speed(state, now_ms);
     out.speed_cmps = (stopped_flag || (out.gps_lost && spd.src == SpeedSample::Src::PHONE)) ? 0u : spd.cm_s;

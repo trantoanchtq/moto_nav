@@ -48,6 +48,7 @@ public:
     void cycle_screen_mode() noexcept;
     void set_lane_info(const LaneInfoMsg& m) noexcept;
     void set_traffic_sign(const TrafficSignMsg& m) noexcept;
+    bool consume_ota_request() noexcept;
 
     const MapState& state() const noexcept { return state_; }
     MapState& mutable_state() noexcept { return state_; }
@@ -86,6 +87,7 @@ private:
 
     uint32_t rx_msgs_ok_ = 0u;
     uint32_t rx_msgs_err_ = 0u;
+    bool ota_requested_ = false;
 };
 
 } // namespace motonav

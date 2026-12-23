@@ -537,4 +537,37 @@ void render_hud_band(const FrameScene& scene, int y0, int h,
     }
 }
 
+void render_ota_band(int width, int height, uint8_t theme,
+                     const char* title, const char* line1, const char* line2,
+                     int progress_pct, int y0, int h,
+                     uint16_t* band_px, bool swap_bytes) noexcept {
+    const ThemeColors& th = get_theme(theme);
+    const int pad = round_pad_x(width);
+    const Canvas c{band_px, width, y0, h, swap_bytes, pad, width - pad, round_pad_y(width)};
+    c.rect(0, y0, width, h, th.bg);
+
+    const int cx = width / 2;
+    const int oy = (height - kDefaultH) / 2;
+    if (title) c.text_center(cx, oy + 96, kFontSerif28, title, th.hud_accent);
+    if (line1) c.text_center(cx, oy + 144, kFontVn22, line1, th.hud_text);
+    if (line2) c.text_center(cx, oy + 178, kFontVn16, line2, th.hud_subtext);
+
+    if (progress_pct >= 0) {
+        const int pct = (progress_pct > 100) ? 100 : progress_pct;
+        const int bar_w = c.r - c.l - 40;
+        const int bar_x = cx - bar_w / 2;
+        const int bar_y = oy + 214;
+        const int bar_h = 18;
+        c.round_rect(bar_x, bar_y, bar_w, bar_h, 6, th.hud_border);
+        c.round_rect(bar_x + 2, bar_y + 2, bar_w - 4, bar_h - 4, 4, th.hud_bg);
+        const int fill_w = ((bar_w - 4) * pct) / 100;
+        if (fill_w >= 4) {
+            c.round_rect(bar_x + 2, bar_y + 2, fill_w, bar_h - 4, 4, th.hud_accent);
+        }
+        char msg[24];
+        std::snprintf(msg, sizeof(msg), "Đang nạp: %d%%", pct);
+        c.text_center(cx, bar_y + 44, kFontVn16, msg, th.hud_text);
+    }
+}
+
 } // namespace motonav

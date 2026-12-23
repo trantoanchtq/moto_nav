@@ -117,6 +117,7 @@ interface Prefs {
   theme: 0 | 1;
   zoomMode: number;
   northUp: 0 | 1;
+  screenMode: 1 | 2;
   autoConnect: boolean;
   dataSyncUrl: string;
   pins: UserSignPin[];
@@ -136,6 +137,7 @@ const DEFAULT_PREFS: Prefs = {
   theme: 0,
   zoomMode: 0,
   northUp: 0,
+  screenMode: 1,
   autoConnect: false,
   dataSyncUrl: '',
   pins: [],
@@ -167,7 +169,8 @@ function loadPrefs(): Prefs {
   try {
     const raw = JSON.parse(Settings.get(PREFS_KEY) || '{}');
     const routing = normalizeRoutingPrefs(raw?.provider, raw?.apiKeys);
-    return { ...DEFAULT_PREFS, ...raw, ...routing };
+    const screenMode: 1 | 2 = raw?.screenMode === 2 ? 2 : 1;
+    return { ...DEFAULT_PREFS, ...raw, ...routing, screenMode };
   } catch {
     return DEFAULT_PREFS;
   }
@@ -261,7 +264,9 @@ export default function App() {
   const lastManKeyRef = useRef('');
   const lastManSentMsRef = useRef(0);
   const lastFixRef = useRef<NativeLocationFix | null>(null);
+  const lastEstRef = useRef<NavEstimate | null>(null);
   const lastPoseTsRef = useRef(0);
+  const lastPoseSentMsRef = useRef(0);
   const lastTripMinRef = useRef(-1);
   const lastTripRemRef = useRef(-1);
   const datasetVerRef = useRef(20261217);
@@ -323,6 +328,7 @@ export default function App() {
       native.stopLocation();
       if (!demoRunningRef.current) {
         lastFixRef.current = null;
+        lastEstRef.current = null;
         setLive(null);
       }
     }
@@ -478,7 +484,7 @@ export default function App() {
       etaMin: r ? minutesLeft(r.durationS, r.geom.totalM, remDistM) : 0,
       nowMin,
       phoneBat: 255, // unknown: the app does not read the battery
-      screenMode: 0xff, // keep the mode picked with the button on the display
+      screenMode: prefsRef.current.screenMode,
     });
   };
 
@@ -506,6 +512,7 @@ export default function App() {
     });
     // While briefly off the line est.sM is null: keep the last known progress, not the start of the route
     const sM = est.sM ?? navMachine.sPrevM;
+    lastEstRef.current = est;
     setLive({ fix, est, sM });
 
     const active = routeRef.current;
@@ -528,6 +535,7 @@ export default function App() {
 
     const geom = routeRef.current?.geom ?? null;
     sess.sendPose(estimateToPoseMsg(est, now & 0xffff, 0, Math.round(fix.hAccM), geom !== null, false));
+    lastPoseSentMsRef.current = now;
     if (geom) {
       sendRouteWindow(geom, sM);
       sendManeuvers(geom, sM);
@@ -706,7 +714,23 @@ export default function App() {
     }
     reloadLocalData();
     const pollId = setInterval(() => {
-      sessionRef.current?.poll(Date.now());
+      const now = Date.now();
+      sessionRef.current?.poll(now);
+      const lf = lastFixRef.current;
+      const le = lastEstRef.current;
+      if (
+        linkRef.current === 'on' &&
+        !demoRunningRef.current &&
+        lf?.gpsOk &&
+        le?.stopped &&
+        now - lf.tMs < 120000 &&
+        now - lastPoseSentMsRef.current >= 1000
+      ) {
+        sessionRef.current?.sendPose(
+          estimateToPoseMsg(le, now & 0xffff, 0, Math.round(lf.hAccM), routeRef.current !== null, false),
+        );
+        lastPoseSentMsRef.current = now;
+      }
       syncGps();
     }, 250);
     return () => clearInterval(pollId);
@@ -793,6 +817,7 @@ export default function App() {
       applyRoute(null);
       // Demo positions must never be used as the rider's real position
       lastFixRef.current = null;
+      lastEstRef.current = null;
       setLive(null);
     };
   }, [demoRunning]);
@@ -1284,6 +1309,15 @@ export default function App() {
           <Txt kind="heading">Hiển thị trên xe</Txt>
           <Card>
             <Segmented
+              label="Kiểu màn hình"
+              value={prefs.screenMode}
+              options={[{ value: 1, label: 'Bản đồ' }, { value: 2, label: 'Mũi tên lớn' }]}
+              onChange={(screenMode) => {
+                setPrefs({ screenMode });
+                sendTripClock(remainingM(navMachine.sPrevM), true);
+              }}
+            />
+            <Segmented
               label="Nền"
               value={prefs.theme}
               options={[{ value: 0, label: 'Đêm' }, { value: 1, label: 'Nắng gắt' }]}
@@ -1407,6 +1441,37 @@ export default function App() {
                   </Txt>
                 </View>
               )}
+              <Button
+                icon="system-update"
+                label="Cập nhật firmware (OTA Wi-Fi)"
+                disabled={link.link !== 'on'}
+                onPress={() =>
+                  Alert.alert(
+                    'Chuyển màn hình sang chế độ nạp OTA?',
+                    'ESP32 sẽ tạm ngắt Bluetooth và phát Wi-Fi "MotoNav-OTA" (mật khẩu 12345678). Mở http://192.168.4.1 để chọn file firmware.bin.',
+                    [
+                      { text: 'Huỷ', style: 'cancel' },
+                      {
+                        text: 'Bật OTA',
+                        onPress: () => {
+                          const now = new Date();
+                          sessionRef.current?.sendTripClock({
+                            remDistM: 0,
+                            etaMin: 0,
+                            nowMin: now.getHours() * 60 + now.getMinutes(),
+                            phoneBat: 255,
+                            screenMode: 0xfe,
+                          });
+                          setSettingsOpen(false);
+                          setNotice({
+                            text: 'Đã gửi lệnh OTA. Kết nối Wi-Fi "MotoNav-OTA" (MK: 12345678) rồi mở http://192.168.4.1',
+                          });
+                        },
+                      },
+                    ],
+                  )
+                }
+              />
             </View>
 
             <View style={st.section}>

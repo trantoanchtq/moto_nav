@@ -1,5 +1,8 @@
 #include <Arduino.h>
 #include <NimBLEDevice.h>
+#include <Update.h>
+#include <WebServer.h>
+#include <WiFi.h>
 #include <atomic>
 #include <driver/spi_master.h>
 #include <esp_heap_caps.h>
@@ -13,6 +16,7 @@
 #include <freertos/semphr.h>
 
 #include "board_config.h"
+#include "hud_240x320.hpp"
 #include "moto_nav_engine.hpp"
 
 using namespace motonav;
@@ -42,10 +46,8 @@ static uint32_t g_frame_idx = 0u;
 static uint32_t g_last_stat_ms = 0u;
 static int64_t g_last_render_us = 0;
 static int64_t g_boot_bench_us = 0;
-static uint8_t g_last_brightness = 255u;
 static uint32_t g_dma_timeouts = 0u;
 static uint32_t g_draw_errs = 0u;
-static uint32_t g_last_lcd_refresh_ms = 0u;
 
 struct DebouncedButton {
     int pin;
@@ -395,16 +397,212 @@ static void print_stat_line() {
                   static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
 }
 
+static void draw_ota_ui(const char* title, const char* line1, const char* line2, int progress_pct) {
+    if (!g_panel || !g_dma_done_sem) return;
+    int buf_idx = 0;
+    for (int y = 0; y < MOTO_SCREEN_H; y += MOTO_BAND_H) {
+        const int bh = (y + MOTO_BAND_H <= MOTO_SCREEN_H) ? MOTO_BAND_H : (MOTO_SCREEN_H - y);
+        uint16_t* px = g_band_buf[buf_idx];
+        if (!px) break;
+        render_ota_band(MOTO_SCREEN_W, MOTO_SCREEN_H, g_engine.state().view_cfg.theme,
+                        title, line1, line2, progress_pct, y, bh, px, true);
+        if (xSemaphoreTake(g_dma_done_sem, pdMS_TO_TICKS(250)) == pdTRUE) {
+            if (esp_lcd_panel_draw_bitmap(g_panel, 0, y, MOTO_SCREEN_W, y + bh, px) != ESP_OK) {
+                ++g_draw_errs;
+                xSemaphoreGive(g_dma_done_sem);
+            }
+        } else {
+            ++g_dma_timeouts;
+        }
+        buf_idx ^= 1;
+    }
+    if (xSemaphoreTake(g_dma_done_sem, pdMS_TO_TICKS(250)) == pdTRUE) {
+        xSemaphoreGive(g_dma_done_sem);
+    }
+}
+
+static void run_wifi_ota_mode() {
+    static constexpr const char* kOtaSsid = "MotoNav-OTA";
+    static constexpr const char* kOtaPass = "12345678";
+    static constexpr uint32_t kOtaIdleTimeoutMs = 300000u;
+    static const char kOtaHtml[] =
+        "<!DOCTYPE html><html lang='vi'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<title>MotoNav OTA</title>"
+        "<style>body{font-family:system-ui,sans-serif;background:#141413;color:#faf9f5;max-width:420px;margin:24px auto;padding:0 16px}"
+        ".c{background:#262522;padding:20px;border-radius:14px;border:1px solid #45433e}"
+        "button,input[type=submit]{width:100%;padding:12px;border-radius:10px;border:0;font-size:16px;font-weight:600;margin-top:12px}"
+        ".p{background:#d97757;color:#141413}.q{background:#3a3936;color:#faf9f5}"
+        "progress{width:100%;height:18px;margin-top:12px}#s{margin-top:12px;font-size:14px;color:#bdbab0}</style></head>"
+        "<body><div class='c'><h2>MotoNav OTA Wi-Fi</h2>"
+        "<p style='color:#bdbab0;font-size:14px'>Thiết bị: " MOTO_HW_NAME "</p>"
+        "<form id='f'><input type='file' id='bin' accept='.bin' required>"
+        "<button class='p' type='submit'>Nạp firmware (.bin)</button></form>"
+        "<progress id='pb' value='0' max='100' hidden></progress>"
+        "<div id='s'>Chọn file firmware.bin rồi bấm nạp.</div>"
+        "<button class='q' onclick=\"fetch('/reboot',{method:'POST'}).then(()=>document.getElementById('s').textContent='Đang khởi động lại...')\">Thoát OTA &amp; Khởi động lại</button>"
+        "</div><script>"
+        "document.getElementById('f').onsubmit=e=>{e.preventDefault();"
+        "const fi=document.getElementById('bin').files[0];if(!fi)return;"
+        "const fd=new FormData();fd.append('update',fi);"
+        "const pb=document.getElementById('pb'),st=document.getElementById('s');"
+        "pb.hidden=false;pb.value=0;st.textContent='Đang tải lên...';"
+        "const x=new XMLHttpRequest();x.open('POST','/update',true);"
+        "x.upload.onprogress=ev=>{if(ev.lengthComputable){const pct=Math.round(ev.loaded*100/ev.total);pb.value=pct;st.textContent='Đang nạp: '+pct+'%';}};"
+        "x.onload=()=>{st.textContent=x.status===200?'Nạp xong! Đang khởi động lại...':'Lỗi: '+x.responseText;};"
+        "x.onerror=()=>{st.textContent='Mất kết nối trong khi nạp.';};x.send(fd);};"
+        "</script></body></html>";
+
+    Serial.println("[OTA] Entering Wi-Fi Web OTA mode");
+    g_ble_connected.store(false);
+    NimBLEDevice::deinit(true);
+    vTaskDelay(pdMS_TO_TICKS(100));
+
+    WiFi.persistent(false);
+    WiFi.mode(WIFI_AP);
+    WiFi.softAP(kOtaSsid, kOtaPass);
+    Serial.printf("[OTA] AP=%s IP=%s\n", kOtaSsid, WiFi.softAPIP().toString().c_str());
+    draw_ota_ui("Nạp OTA Wi-Fi", "Wi-Fi: MotoNav-OTA", "MK: 12345678 · 192.168.4.1", -1);
+
+    WebServer server(80);
+    bool upload_active = false;
+    bool upload_failed = false;
+    bool upload_ok = false;
+    bool magic_checked = false;
+    uint32_t bytes_written = 0u;
+    uint32_t last_ui_bytes = 0u;
+    size_t content_len = 0u;
+    uint32_t last_activity_ms = millis();
+    char err_msg[64] = {};
+
+    server.on("/", HTTP_GET, [&]() {
+        last_activity_ms = millis();
+        server.send(200, "text/html; charset=utf-8", kOtaHtml);
+    });
+
+    server.on("/reboot", HTTP_POST, [&]() {
+        server.send(200, "text/plain", "Rebooting");
+        delay(300);
+        ESP.restart();
+    });
+
+    server.on("/update", HTTP_POST,
+        [&]() {
+            if (upload_ok && !Update.hasError() && !upload_failed) {
+                server.send(200, "text/plain", "OK");
+                draw_ota_ui("Nạp xong!", "Đang khởi động lại...", "MotoNav v2.1", 100);
+                delay(800);
+                ESP.restart();
+            } else {
+                const char* msg = err_msg[0] ? err_msg : Update.errorString();
+                server.send(upload_failed ? 400 : 500, "text/plain", msg);
+                draw_ota_ui("Lỗi nạp OTA", msg, "Chọn lại file .bin để thử", -1);
+            }
+            upload_active = false;
+            last_activity_ms = millis();
+        },
+        [&]() {
+            HTTPUpload& up = server.upload();
+            last_activity_ms = millis();
+            if (up.status == UPLOAD_FILE_START) {
+                upload_active = true;
+                upload_failed = false;
+                upload_ok = false;
+                magic_checked = false;
+                bytes_written = 0u;
+                last_ui_bytes = 0u;
+                err_msg[0] = '\0';
+                content_len = server.header("Content-Length").toInt();
+                Serial.printf("[OTA] Start: %s (content_len=%u)\n",
+                              up.filename.c_str(), static_cast<unsigned>(content_len));
+                draw_ota_ui("Đang nạp OTA", "Không tắt nguồn", "Bắt đầu ghi Flash...", 0);
+            } else if (up.status == UPLOAD_FILE_WRITE) {
+                if (upload_failed || up.currentSize == 0u) return;
+                if (!magic_checked) {
+                    magic_checked = true;
+                    if (up.buf[0] != 0xE9u) {
+                        upload_failed = true;
+                        std::snprintf(err_msg, sizeof(err_msg), "File không hợp lệ (byte đầu != 0xE9)");
+                        Serial.printf("[OTA] Rejected magic 0x%02X\n", up.buf[0]);
+                        return;
+                    }
+                    if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
+                        upload_failed = true;
+                        std::snprintf(err_msg, sizeof(err_msg), "Update.begin lỗi");
+                        Serial.printf("[OTA] begin err: %s\n", Update.errorString());
+                        return;
+                    }
+                }
+                const size_t w = Update.write(up.buf, up.currentSize);
+                if (w != up.currentSize) {
+                    upload_failed = true;
+                    std::snprintf(err_msg, sizeof(err_msg), "Ghi Flash lỗi");
+                    Serial.printf("[OTA] write err: %s\n", Update.errorString());
+                    Update.abort();
+                    return;
+                }
+                bytes_written += static_cast<uint32_t>(w);
+                if (bytes_written - last_ui_bytes >= 65536u) {
+                    last_ui_bytes = bytes_written;
+                    int pct = 50;
+                    if (content_len > 1024u) {
+                        pct = static_cast<int>((static_cast<uint64_t>(bytes_written) * 100u) / content_len);
+                        if (pct > 99) pct = 99;
+                    } else {
+                        pct = static_cast<int>(5u + ((bytes_written / 65536u) * 7u) % 90u);
+                    }
+                    char kb[32];
+                    std::snprintf(kb, sizeof(kb), "Đã ghi %u KB", static_cast<unsigned>(bytes_written / 1024u));
+                    draw_ota_ui("Đang nạp OTA", "Không tắt nguồn", kb, pct);
+                }
+            } else if (up.status == UPLOAD_FILE_END) {
+                if (!upload_failed && magic_checked) {
+                    if (Update.end(true)) {
+                        upload_ok = true;
+                        Serial.printf("[OTA] Success: %u bytes\n", static_cast<unsigned>(bytes_written));
+                    } else {
+                        upload_failed = true;
+                        std::snprintf(err_msg, sizeof(err_msg), "Update.end lỗi");
+                        Serial.printf("[OTA] end err: %s\n", Update.errorString());
+                    }
+                } else if (!upload_failed) {
+                    upload_failed = true;
+                    std::snprintf(err_msg, sizeof(err_msg), "File rỗng");
+                }
+            } else if (up.status == UPLOAD_FILE_ABORTED) {
+                if (magic_checked && !upload_failed) Update.abort();
+                upload_failed = true;
+                upload_active = false;
+                std::snprintf(err_msg, sizeof(err_msg), "Bị huỷ giữa chừng");
+            }
+        }
+    );
+
+    const char* hdrs[] = {"Content-Length"};
+    server.collectHeaders(hdrs, 1);
+    server.begin();
+
+    for (;;) {
+        server.handleClient();
+        if (!upload_active && (millis() - last_activity_ms >= kOtaIdleTimeoutMs)) {
+            Serial.println("[OTA] Idle timeout -> rebooting");
+            ESP.restart();
+        }
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+}
+
 void setup() {
     Serial.begin(115200);
-    pinMode(PIN_BTN_USER, INPUT_PULLUP);
+    if (PIN_BTN_USER >= 0) pinMode(PIN_BTN_USER, INPUT_PULLUP);
     if (PIN_BTN_ZOOM_IN >= 0) pinMode(PIN_BTN_ZOOM_IN, INPUT_PULLUP);
     if (PIN_BTN_ZOOM_OUT >= 0) pinMode(PIN_BTN_ZOOM_OUT, INPUT_PULLUP);
     pinMode(PIN_ACC_SENSE, INPUT);
 #ifndef MOTO_NO_LCD_BENCH
-    ledcSetup(0, 5000, 8);
-    ledcAttachPin(PIN_LCD_BL, 0);
-    ledcWrite(0, 204); // ~80% backlight PWM
+    // ponytail: Q1 backlight circuit on the 2.8" TFT V1.1 flickers under 5 kHz LEDC PWM;
+    // drive BL solid DC HIGH (verified flicker-free on hardware; upgrade to RC/constant-current driver if dimming is needed).
+    pinMode(PIN_LCD_BL, OUTPUT);
+    digitalWrite(PIN_LCD_BL, HIGH);
 #endif
 
     const uint32_t epoch = esp_random();
@@ -464,6 +662,8 @@ void loop() {
             g_invert_color = !g_invert_color;
             esp_lcd_panel_invert_color(g_panel, g_invert_color);
             Serial.printf("[LCD] invert=%d\n", g_invert_color ? 1 : 0);
+        } else if (ch == 'O' || ch == 'o') {
+            run_wifi_ota_mode();
         } else if ((ch == 'R' || ch == 'r') && g_panel) {
             esp_lcd_panel_reset(g_panel);
             vTaskDelay(pdMS_TO_TICKS(150));
@@ -477,6 +677,10 @@ void loop() {
 
     // 1. Drain SPSC RX ring into MapState & push queued STATUS/ACK notifications when subscribed
     g_engine.process_rx(now_ms);
+    if (g_engine.consume_ota_request()) {
+        vTaskDelay(pdMS_TO_TICKS(200));
+        run_wifi_ota_mode();
+    }
     if (g_ble_connected.load() && g_tx_char && g_tx_char->getSubscribedCount() > 0u) {
         const uint16_t mtu = g_ble_peer_mtu.load();
         size_t max_chunk = (mtu > 23u) ? static_cast<size_t>(mtu - 3u) : 20u;
@@ -489,16 +693,6 @@ void loop() {
             g_tx_char->notify();
         }
     }
-
-#ifndef MOTO_NO_LCD_BENCH
-    // Apply brightness updates from phone VIEW_CFG
-    const uint8_t req_br = g_engine.state().view_cfg.brightness;
-    const uint8_t clamped_br = (req_br <= 100u && req_br > 0u) ? static_cast<uint8_t>((req_br * 255u) / 100u) : 204u;
-    if (clamped_br != g_last_brightness) {
-        ledcWrite(0, clamped_br);
-        g_last_brightness = clamped_br;
-    }
-#endif
 
     // 2. Project scene once per frame & overlap CPU band N+1 with SPI DMA band N
     g_engine.tick_and_prepare(now_ms);
@@ -543,10 +737,6 @@ void loop() {
     g_last_render_us = cpu_render_us;
     if (g_panel && g_dma_done_sem) {
         if (xSemaphoreTake(g_dma_done_sem, pdMS_TO_TICKS(250)) == pdTRUE) {
-            if (now_ms - g_last_lcd_refresh_ms >= 2000u) {
-                g_last_lcd_refresh_ms = now_ms;
-                send_st7789_panel_regs(false);
-            }
             xSemaphoreGive(g_dma_done_sem);
         } else {
             ++g_dma_timeouts;
