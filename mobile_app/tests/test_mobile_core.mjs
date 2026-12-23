@@ -68,6 +68,8 @@ import {
   HeadingSnapStateMachine,
   RouteGeometry,
   estimateToPoseMsg,
+  gpsMode,
+  hasArrived,
 } from '../src/nav_engine.ts';
 import {
   decodePolyline5,
@@ -1033,6 +1035,17 @@ function testAuditFixes() {
   const legs = long.sM.slice(1).map((s, i) => s - long.sM[i]);
   check(Math.max(...legs) <= 251, `Longest leg ${Math.max(...legs)} m`);
   check(Math.abs(long.totalM - Math.hypot(1000, 2800) - Math.hypot(10, 10)) < 2, `Length must not change, got ${long.totalM}`);
+
+  // F7: GPS power and end of ride
+  const mode = (patch) => gpsMode({ wantLink: true, linkOn: false, lostForMs: 0, hasRealRoute: false, waiting: false, ...patch });
+  check(mode({ linkOn: true, lostForMs: 9e9 }) === 'full' && mode({ lostForMs: 119_999 }) === 'full', 'Linked or just lost: full GPS');
+  check(mode({ lostForMs: 120_000 }) === 'standby', 'Bike switched off for 2 minutes: standby');
+  check(mode({ lostForMs: 9e9, hasRealRoute: true }) === 'full' && mode({ lostForMs: 9e9, waiting: true }) === 'full', 'Route or position request: full GPS');
+  check(mode({ wantLink: false }) === 'off', 'Nothing needs GPS: off');
+  const at = (patch) => ({ gpsOk: true, stopped: false, offRoute: false, ...patch });
+  check(hasArrived(at({ stopped: true }), 975, 1000) && hasArrived(at({ offRoute: true }), 990, 1000), 'Stopped at or ridden past the destination');
+  check(!hasArrived(at({}), 990, 1000) && !hasArrived(at({ stopped: true }), 900, 1000), 'Still riding, or stopped too early');
+  check(!hasArrived(at({ gpsOk: false, stopped: true }), 990, 1000), 'No GPS never means arrived');
 
   // Subsequent tasks insert tests right above this line
   console.log('[PASS] Audit fixes');

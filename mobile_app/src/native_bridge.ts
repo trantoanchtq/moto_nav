@@ -23,6 +23,7 @@ export interface NativeSubscription {
 export interface MotoNavNativeInterface {
   startLocation(activityMode: ActivityMode): void;
   setActivityMode(activityMode: ActivityMode): void;
+  setLocationStandby(on: boolean): void;
   stopLocation(): void;
   connectBle(peripheralUuid?: string | null): void;
   disconnectBle(): void;

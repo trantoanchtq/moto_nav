@@ -18,6 +18,28 @@ import {
 } from './protocol_v2.ts';
 
 export type MotionState = 'STOPPED' | 'SLOW' | 'MOVING';
+export type GpsMode = 'off' | 'standby' | 'full';
+
+export function gpsMode(s: {
+  wantLink: boolean;
+  linkOn: boolean;
+  lostForMs: number;
+  hasRealRoute: boolean;
+  waiting: boolean;
+}): GpsMode {
+  if (s.hasRealRoute || s.waiting) return 'full';
+  if (!s.wantLink) return 'off';
+  if (s.linkOn || s.lostForMs < 120_000) return 'full';
+  return 'standby';
+}
+
+export function hasArrived(
+  est: Pick<NavEstimate, 'gpsOk' | 'stopped' | 'offRoute'>,
+  sM: number,
+  totalM: number,
+): boolean {
+  return est.gpsOk && totalM - sM <= 30.0 && (est.stopped || est.offRoute);
+}
 
 export interface RouteManeuver {
   sTurnM: number;

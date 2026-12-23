@@ -42,7 +42,15 @@ import {
   type ActivityMode,
   type NativeLocationFix,
 } from './src/native_bridge.ts';
-import { HeadingSnapStateMachine, RouteGeometry, estimateToPoseMsg, type NavEstimate } from './src/nav_engine.ts';
+import {
+  HeadingSnapStateMachine,
+  RouteGeometry,
+  estimateToPoseMsg,
+  gpsMode,
+  hasArrived,
+  type GpsMode,
+  type NavEstimate,
+} from './src/nav_engine.ts';
 import {
   MAN_ARRIVE,
   MAN_NONE,
@@ -201,7 +209,8 @@ export default function App() {
   const prefsRef = useRef(prefs);
   const linkRef = useRef<LinkState>('off');
   const wantLinkRef = useRef(false);
-  const gpsOnRef = useRef(false);
+  const gpsModeRef = useRef<GpsMode>('off');
+  const linkLostAtRef = useRef(0);
   const fixWaitersRef = useRef<Array<(fix: NativeLocationFix) => void>>([]);
   const routeRef = useRef<ActiveRoute | null>(null);
   const routeDestRef = useRef<[number, number] | null>(null);
@@ -212,6 +221,7 @@ export default function App() {
   const routeWindowRef = useRef<[number, number] | null>(null);
   const clearOwedRef = useRef(false);
   const lastManKeyRef = useRef('');
+  const lastManSentMsRef = useRef(0);
   const lastFixRef = useRef<NativeLocationFix | null>(null);
   const lastPoseTsRef = useRef(0);
   const lastTripMinRef = useRef(-1);
@@ -255,16 +265,21 @@ export default function App() {
     });
   }
 
-  /** GPS runs only while something needs it: the display link, a route, or a pending position request. */
+  /** GPS runs only while something needs it: full accuracy when active, standby after 2 min link loss. */
   const syncGps = () => {
-    const need =
-      wantLinkRef.current ||
-      (routeRef.current !== null && !routeRef.current.demo) ||
-      fixWaitersRef.current.length > 0;
-    if (need === gpsOnRef.current || !native) return;
-    gpsOnRef.current = need;
-    if (need) {
-      native.startLocation(prefsRef.current.activityMode);
+    const next = gpsMode({
+      wantLink: wantLinkRef.current,
+      linkOn: linkRef.current === 'on',
+      lostForMs: linkLostAtRef.current > 0 ? Date.now() - linkLostAtRef.current : 0,
+      hasRealRoute: routeRef.current !== null && !routeRef.current.demo,
+      waiting: fixWaitersRef.current.length > 0,
+    });
+    const prev = gpsModeRef.current;
+    if (next === prev || !native) return;
+    gpsModeRef.current = next;
+    if (next !== 'off') {
+      native.setLocationStandby(next === 'standby');
+      if (prev === 'off') native.startLocation(prefsRef.current.activityMode);
     } else {
       native.stopLocation();
       if (!demoRunningRef.current) {
@@ -299,8 +314,10 @@ export default function App() {
     const cur = geom.activeManeuver(sCurM);
     const nxt = geom.nextManeuver(sCurM);
     const key = `${geom.routeId}:${Math.round(cur.sTurnM)}:${cur.type}:${cur.street}:${nxt ? Math.round(nxt.sTurnM) : -1}`;
-    if (!force && key === lastManKeyRef.current) return;
+    const now = Date.now();
+    if (!force && key === lastManKeyRef.current && now - lastManSentMsRef.current < 5000) return;
     lastManKeyRef.current = key;
+    lastManSentMsRef.current = now;
     sess.sendManeuver({
       routeId: geom.routeId,
       sTurnDm: Math.round(cur.sTurnM * 10) >>> 0,
@@ -353,6 +370,7 @@ export default function App() {
     navMachine.setRoute(next?.geom ?? null);
     routeWindowRef.current = null;
     lastManKeyRef.current = '';
+    lastManSentMsRef.current = 0;
     if (next) {
       clearOwedRef.current = false;
       sendRouteWindow(next.geom, 0, true);
@@ -440,7 +458,13 @@ export default function App() {
     const sM = est.sM ?? navMachine.sPrevM;
     setLive({ fix, est, sM });
 
-    if (est.rerouteTriggered) void reroute(fix);
+    const active = routeRef.current;
+    if (active && !active.demo && hasArrived(est, sM, active.geom.totalM)) {
+      stopRoute();
+      setNotice({ text: 'Đã đến nơi. Đã tắt dẫn đường.' });
+    } else if (est.rerouteTriggered) {
+      void reroute(fix);
+    }
 
     const sess = sessionRef.current;
     if (!sess || linkRef.current !== 'on') return;
@@ -505,6 +529,7 @@ export default function App() {
     lastPoseTsRef.current = 0;
     routeWindowRef.current = null;
     lastManKeyRef.current = '';
+    lastManSentMsRef.current = 0;
     sess.resetSession();
     sess.sendHello({
       protoVer: 2,
@@ -534,12 +559,15 @@ export default function App() {
     setLink(info);
     if (info.link === 'on') {
       onLinkUp();
-    } else if (info.link === 'off' && kind === 'tcp') {
-      // TCP never retries by itself, so release the GPS; BLE keeps reconnecting natively
-      wantLinkRef.current = false;
-      if (wasOn) setLink({ link: 'off', text: 'Giả lập đã đóng kết nối', problem: true });
-      syncGps();
+    } else {
+      if (wasOn) linkLostAtRef.current = Date.now();
+      if (info.link === 'off' && kind === 'tcp') {
+        // TCP never retries by itself, so release the GPS; BLE keeps reconnecting natively
+        wantLinkRef.current = false;
+        if (wasOn) setLink({ link: 'off', text: 'Giả lập đã đóng kết nối', problem: true });
+      }
     }
+    syncGps();
   };
 
   const reloadLocalData = (packOverride?: ValidatedLivePack | null) => {
@@ -619,7 +647,10 @@ export default function App() {
       }
     }
     reloadLocalData();
-    const pollId = setInterval(() => sessionRef.current?.poll(Date.now()), 250);
+    const pollId = setInterval(() => {
+      sessionRef.current?.poll(Date.now());
+      syncGps();
+    }, 250);
     return () => clearInterval(pollId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [native, laneDb, signTracker, pinStore]);
@@ -709,6 +740,7 @@ export default function App() {
     setDevice('');
     sessionRef.current?.resetSession();
     wantLinkRef.current = true;
+    linkLostAtRef.current = Date.now();
     setLink(linkKind === 'ble' ? bleInfo('5') : tcpInfo('preparing', host));
     syncGps();
     if (linkKind === 'ble') native.connectBle(null);

@@ -220,6 +220,12 @@ public class MotoNavNativeModule: Module {
       }
     }
 
+    Function("setLocationStandby") { (on: Bool) in
+      DispatchQueue.main.async {
+        self.locMgr.desiredAccuracy = on ? kCLLocationAccuracyThreeKilometers : kCLLocationAccuracyBestForNavigation
+      }
+    }
+
     Function("stopLocation") {
       DispatchQueue.main.async {
         self.locMgr.stopUpdatingLocation()
