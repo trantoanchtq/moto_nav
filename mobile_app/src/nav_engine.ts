@@ -134,8 +134,15 @@ export class RouteGeometry {
     return [last[0], last[1], 0.0];
   }
 
-  findSnapCandidates(xU: number, yU: number, sMin: number, sMax: number): SnapCandidate | null {
+  findSnapCandidates(
+    xU: number,
+    yU: number,
+    sMin: number,
+    sMax: number,
+    hdgDeg: number | null = null,
+  ): SnapCandidate | null {
     let best: SnapCandidate | null = null;
+    let bestScore = Infinity;
     for (let i = 0; i < this.ptsU.length - 1; i++) {
       const s0 = this.sM[i];
       const s1 = this.sM[i + 1];
@@ -152,7 +159,9 @@ export class RouteGeometry {
       if (sProjM < sMin || sProjM > sMax) continue;
       const distM = Math.hypot(xU - px, yU - py) * this.mPerUnit;
       const tangentDeg = headingOfVec(vx, vy);
-      if (!best || distM < best.distM) {
+      const score = distM + (hdgDeg !== null && Math.abs(angDiffDeg(hdgDeg, tangentDeg)) > 45.0 ? 20.0 : 0.0);
+      if (!best || score < bestScore) {
+        bestScore = score;
         best = { distM, sProjM, tangentDeg };
       }
     }
@@ -253,10 +262,12 @@ export class HeadingSnapStateMachine {
   private unsnapStrikes = 0;
   private offrouteDistStrikes = 0;
   private offrouteTurnStrikes = 0;
+  private wrongWaySinceS: number | null = null;
   private onRouteRecoveryStrikes = 0;
   offRoute = false;
   private lastRerouteT = -999.0;
   private rerouteInFlight = false;
+  private rerouteTries = 0;
 
   constructor(route: RouteGeometry | null = null) {
     this.route = route;
@@ -269,6 +280,7 @@ export class HeadingSnapStateMachine {
     this.unsnapStrikes = 0;
     this.offrouteDistStrikes = 0;
     this.offrouteTurnStrikes = 0;
+    this.wrongWaySinceS = null;
     this.onRouteRecoveryStrikes = 0;
     this.offRoute = false;
     this.rerouteInFlight = false;
@@ -276,6 +288,15 @@ export class HeadingSnapStateMachine {
 
   markRerouteFailed(): void {
     this.rerouteInFlight = false;
+  }
+
+  private tryReroute(tS: number): boolean {
+    const waitS = Math.min(60.0, 10.0 * 2 ** Math.max(0, this.rerouteTries - 1));
+    if (this.rerouteInFlight || tS - this.lastRerouteT < waitS) return false;
+    this.rerouteInFlight = true;
+    this.lastRerouteT = tS;
+    this.rerouteTries += 1;
+    return true;
   }
 
   private filterHeading(targetDeg: number, dt: number, tauS: number): number {
@@ -299,6 +320,7 @@ export class HeadingSnapStateMachine {
     const vKmh = fix.speedMps * 3.6;
 
     if (!fix.gpsOk) {
+      this.wrongWaySinceS = null;
       return {
         state: this.state,
         xU: fix.xU,
@@ -372,7 +394,7 @@ export class HeadingSnapStateMachine {
       const sMax = this.snapped
         ? Math.min(this.route.totalM, this.sPrevM + fix.speedMps * dt + 40.0)
         : this.route.totalM;
-      const cand = this.route.findSnapCandidates(fix.xU, fix.yU, sMin, sMax);
+      const cand = this.route.findSnapCandidates(fix.xU, fix.yU, sMin, sMax, vKmh >= 4.0 ? this.measHdgDeg : null);
       if (cand !== null) {
         rawDM = cand.distM;
         rawSProj = cand.sProjM;
@@ -384,6 +406,7 @@ export class HeadingSnapStateMachine {
           this.sPrevM = rawSProj;
           this.unsnapStrikes = 0;
           snappedFixOk = true;
+          this.rerouteTries = 0;
         } else if (this.snapped) {
           if (rawDM > dThresh + 6.0 || !hdgOk) {
             this.unsnapStrikes += 1;
@@ -410,10 +433,8 @@ export class HeadingSnapStateMachine {
           }
         } else {
           this.onRouteRecoveryStrikes = 0;
-          if (!this.rerouteInFlight && fix.tS - this.lastRerouteT >= 10.0 && vKmh > 5.0) {
-            this.rerouteInFlight = true;
-            this.lastRerouteT = fix.tS;
-            rerouteNow = true;
+          if (vKmh > 5.0) {
+            rerouteNow = this.tryReroute(fix.tS);
           }
         }
       } else {
@@ -433,15 +454,19 @@ export class HeadingSnapStateMachine {
           this.offrouteTurnStrikes = 0;
         }
 
-        if (this.offrouteDistStrikes >= 3 || this.offrouteTurnStrikes >= 2) {
+        if (Math.abs(angDiffDeg(this.measHdgDeg, rawTanDeg)) > 120.0 && vKmh > 5.0) {
+          if (this.wrongWaySinceS === null) this.wrongWaySinceS = fix.tS;
+        } else {
+          this.wrongWaySinceS = null;
+        }
+        const wrongWay = this.wrongWaySinceS !== null && fix.tS - this.wrongWaySinceS >= 4.0;
+
+        if (this.offrouteDistStrikes >= 3 || this.offrouteTurnStrikes >= 2 || wrongWay) {
           this.offRoute = true;
           this.snapped = false;
+          this.wrongWaySinceS = null;
           this.onRouteRecoveryStrikes = 0;
-          if (!this.rerouteInFlight && fix.tS - this.lastRerouteT >= 10.0) {
-            this.rerouteInFlight = true;
-            this.lastRerouteT = fix.tS;
-            rerouteNow = true;
-          }
+          rerouteNow = this.tryReroute(fix.tS);
         }
       }
     }

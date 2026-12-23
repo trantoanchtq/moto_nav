@@ -939,6 +939,61 @@ function testRideFixes() {
   console.log('[PASS] Ride fixes: long routes, stale retries, ending a ride, link text, pin undo, status words');
 }
 
+function testAuditFixes() {
+  const cos = cosLat0Q15(21.03) / 32768.0;
+  const [x0, y0] = latLonToUnits(21.03, 105.8);
+  const pt = (east, north) => [Math.round(x0 + east / (0.5 * cos)), Math.round(y0 + north / (0.5 * cos))];
+  const fix = (tS, east, north, courseDeg) => {
+    const [xU, yU] = pt(east, north);
+    return { tS, xU, yU, speedMps: 10, courseDeg, courseAccDeg: 5, hAccM: 6, gpsOk: true };
+  };
+  const right = (sTurnM) => ({ sTurnM, type: MAN_RIGHT, exitOrMod: 0, street: 'x' });
+
+  // F1a: riding backwards along the route must be reported, without hammering the routing API
+  const straight = new RouteGeometry(1, [pt(0, 0), pt(0, 2000)], cos, [right(1500)]);
+  const back = new HeadingSnapStateMachine(straight);
+  let firstOff = null;
+  const reroutes = [];
+  for (let t = 0; t < 60; t++) {
+    const est = back.step(fix(t, 0, 1000 - 10 * t, 180));
+    if (est.offRoute && firstOff === null) firstOff = t;
+    if (est.rerouteTriggered) {
+      reroutes.push(t);
+      back.markRerouteFailed();
+    }
+  }
+  check(firstOff !== null && firstOff <= 5, `Wrong way must be off-route within 5 s, got ${firstOff}`);
+  check(reroutes.join() === '4,14,34', `Reroute waits must grow 10, 20, 40 s, got ${reroutes.join()}`);
+
+  // F1b: out 400 m and back on the same centreline must stay on the route
+  const uturn = new HeadingSnapStateMachine(new RouteGeometry(2, [pt(0, 0), pt(0, 400), pt(0, -400)], cos, [right(400), right(700)]));
+  for (let t = 0; t < 40; t++) uturn.step(fix(t, 0, 10 * t, 0));
+  let lastS = 0;
+  for (let k = 1; k < 60; k++) {
+    const est = uturn.step(fix(40 + k, 0, 400 - 10 * k, 180));
+    check(est.snapped && !est.offRoute, `Return leg must stay snapped at ${k} s`);
+    lastS = est.sM;
+  }
+  check(Math.abs(lastS - 990) <= 5, `Progress after the U-turn must be ~990 m, got ${lastS}`);
+
+  // F1c: a normal 90 degree corner with a course that lags 2 s is not an alarm
+  const corner = new HeadingSnapStateMachine(new RouteGeometry(3, [pt(0, 0), pt(0, 300), pt(300, 300)], cos, [right(300)]));
+  for (let t = 0; t < 60; t++) {
+    const s = 10 * t;
+    const est = corner.step(s <= 300 ? fix(t, 0, s, 0) : fix(t, s - 300, 300, s <= 320 ? 0 : 90));
+    check(!est.offRoute, `Corner must not be off-route at ${t} s`);
+  }
+
+  // F1d: one wrong-way fix before a tunnel and one after it are not 4 seconds of wrong way
+  const tunnel = new HeadingSnapStateMachine(straight);
+  tunnel.step(fix(0, 0, 1000, 180));
+  tunnel.step({ ...fix(1, 0, 990, 180), gpsOk: false });
+  check(!tunnel.step(fix(60, 0, 980, 180)).offRoute, 'Wrong-way timer must restart after GPS loss');
+
+  // Subsequent tasks insert tests right above this line
+  console.log('[PASS] Audit fixes');
+}
+
 async function main() {
   testGoldenParity();
   testNavStateMachine();
@@ -946,6 +1001,7 @@ async function main() {
   testOfflineDataAndTransport();
   testAuditRegressions();
   testRideFixes();
+  testAuditFixes();
   if (!UNIT_ONLY) {
     await testLiveSimPcE2E();
     await testRealHanoiSimPcE2E();
